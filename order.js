@@ -766,17 +766,35 @@ async function ensureOnce(account, person, point, signal) {
   throw error;
 }
 
+function personQueued(channel, person) {
+  return (channel.orders || []).some(function (item) {
+    return String(item.accountId) === String(person.accountId) && String(item.patientId) === String(person.patientId);
+  });
+}
+
 async function lockPerson(channel, person, point, signal) {
   const attempts = [];
   let account = await accountTicket(person.accountId);
   let refreshed = false;
   for (let i = 0; i < 2; i++) {
-    if (!channel.running) return attempts;
+    if (!personQueued(channel, person) || !channel.running) return attempts;
     try {
       const orderNo = await ensureOnce(account, person, point, signal);
+      if (!personQueued(channel, person)) {
+        if (!channel.orders) channel.orders = [];
+        channel.orders.push(person);
+      }
       attempts.push({ ok: true, message: "锁号成功 " + orderNo, at: new Date().toISOString() });
       person.locked = true;
       person.orderNo = String(orderNo);
+      person.lockedAt = new Date().toISOString();
+      person.lockedSlot = {
+        hospitalname: point.hospitalname || "",
+        deptname: point.deptname || "",
+        workdate: point.workdate || "",
+        periodname: point.periodname || "",
+        starttime: point.starttime || ""
+      };
       person.hold = false;
       return attempts;
     } catch (error) {
@@ -953,6 +971,10 @@ async function lockOpened(channel, opened, helpers) {
     return sum + racer.periods.length;
   }, 0) + 1;
   while (active.length && channel.running && guard > 0) {
+    active = active.filter(function (racer) {
+      return personQueued(channel, racer.person);
+    });
+    if (!active.length) break;
     guard -= 1;
     const groups = new Map();
     active.forEach(function (racer) {
@@ -1047,13 +1069,32 @@ async function lockOpened(channel, opened, helpers) {
   };
 }
 
+function lockedMoment(order) {
+  if (order.lockedAt) return order.lockedAt;
+  const hit = (order.attempts || []).find(function (item) {
+    return item.ok && item.at;
+  });
+  return (hit && hit.at) || "";
+}
+
 function publicOrder(order) {
   const account = findAccount(order.accountId);
+  const slot = order.lockedSlot || {};
   return {
+    accountId: order.accountId || "",
     accountName: (account && account.nickname) || order.accountName || "",
+    patientId: order.patientId || "",
     patientName: order.patientName || "",
     userelation: order.userelation || "",
     locked: Boolean(order.locked),
+    lockedAt: lockedMoment(order),
+    lockedSlot: order.locked ? {
+      hospitalname: slot.hospitalname || "",
+      deptname: slot.deptname || "",
+      workdate: slot.workdate || "",
+      periodname: slot.periodname || "",
+      starttime: slot.starttime || ""
+    } : null,
     blocked: Boolean(order.blocked),
     blockReason: order.blockReason || "",
     orderNo: order.orderNo || "",

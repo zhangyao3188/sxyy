@@ -444,6 +444,65 @@ function resumeChannel(channel) {
   return channel;
 }
 
+function slotsFromOrders(orders) {
+  const seen = new Set();
+  const list = [];
+  (orders || []).forEach(function (item) {
+    if (item.locked) return;
+    (item.points || []).forEach(function (point) {
+      const key = slots.slotKey(point);
+      if (seen.has(key)) return;
+      seen.add(key);
+      list.push(point);
+    });
+  });
+  return list;
+}
+
+function removePatientOrder(channel, accountId, patientId) {
+  const before = channel.orders || [];
+  const next = before.filter(function (item) {
+    return !(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId));
+  });
+  if (next.length === before.length) return { missing: true };
+  channel.orders = next;
+  if (!next.length) {
+    removeChannel(channel);
+    return { deleted: true };
+  }
+  const kept = slotsFromOrders(next);
+  if (kept.length) channel.slots = kept;
+  const active = next.some(function (item) {
+    return !item.locked && !item.blocked;
+  });
+  const pending = next.some(function (item) {
+    return !item.locked;
+  });
+  if (active) {
+    persistChannelsNow();
+    broadcastChannels();
+    return { channel: publicChannel(channel) };
+  }
+  if (!pending) {
+    channel.status = "hit";
+    channel.running = false;
+    if (channel.abort) {
+      channel.abort.abort();
+      channel.abort = null;
+    }
+    if (channel.timer) {
+      clearInterval(channel.timer);
+      channel.timer = null;
+    }
+    persistChannelsNow();
+    broadcastChannels();
+    return { channel: publicChannel(channel) };
+  }
+  stopChannel(channel, "stopped");
+  broadcastChannels();
+  return { channel: publicChannel(channel) };
+}
+
 function removeChannel(channel) {
   if (!channel) return;
   if (channel.running || channel.status !== "hit") stopChannel(channel, "stopped");
@@ -842,7 +901,7 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, { channel: publicChannel(channel) });
     }
 
-    const monitorMatch = url.pathname.match(/^\/api\/monitors\/([^/]+)\/(stop|start|delete|interval)$/);
+    const monitorMatch = url.pathname.match(/^\/api\/monitors\/([^/]+)\/(stop|start|delete|interval|patient)$/);
     if (req.method === "POST" && monitorMatch) {
       const channel = state.channels.get(decodeURIComponent(monitorMatch[1]));
       if (!channel) return sendJson(res, 404, { message: "通道不存在" });
@@ -863,6 +922,17 @@ const server = http.createServer(async function (req, res) {
         if (!configuredTokens().length) return sendJson(res, 400, { message: "请先在 env.js 中填写推送 token" });
         resumeChannel(channel);
         return sendJson(res, 200, { channel: publicChannel(channel) });
+      }
+      if (action === "patient") {
+        const body = await readBody(req);
+        const accountId = body && body.accountId;
+        const patientId = body && body.patientId;
+        if (accountId == null || accountId === "" || patientId == null || patientId === "") {
+          return sendJson(res, 400, { message: "请选择就诊人" });
+        }
+        const outcome = removePatientOrder(channel, accountId, patientId);
+        if (outcome.missing) return sendJson(res, 404, { message: "这位就诊人不在监控中" });
+        return sendJson(res, 200, outcome.channel ? { channel: outcome.channel } : { deleted: true });
       }
       removeChannel(channel);
       return sendJson(res, 200, { deleted: true });

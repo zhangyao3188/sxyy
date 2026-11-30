@@ -153,13 +153,43 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 .channel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .channel-tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .status { font-size: 12px; color: #1d4f91; }
-.status.hit { color: #067647; }
+.monitor-tabs { display: flex; gap: 4px; margin-bottom: 8px; }
+.monitor-tabs button {
+  background: transparent;
+  color: #667085;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  padding: 6px 10px;
+}
+.monitor-tabs button.active { color: #1d4f91; border-bottom-color: #1d4f91; }
+.status.hit, .success-time { color: #067647; }
 .status.error, .error-text { color: #b42318; }
 .status.stopped { color: #667085; }
 .watch { margin: 6px 0 0; padding-left: 16px; }
 .hidden { display: none; }
-
-.account-box { display: flex; align-items: center; margin-left: auto; }
+.account-box { display: flex; align-items: center; gap: 8px; margin-left: auto; }
+button.alarm-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: #fff;
+  color: #1d4f91;
+  border: 1px solid #d0d5dd;
+  border-radius: 999px;
+  padding: 4px 10px;
+}
+button.alarm-toggle svg { width: 16px; height: 16px; display: block; }
+button.alarm-toggle.playing {
+  background: #b42318;
+  border-color: #b42318;
+  color: #fff;
+}
+button.alarm-toggle.playing svg { animation: alarm-pulse 1.2s ease-in-out infinite; }
+@keyframes alarm-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}
 button.account-avatar,
 button.mini-avatar,
 .face {
@@ -294,7 +324,16 @@ button.patient-card.checked .tag { color: #1d4f91; background: #e4edf8; }
 .order-lines { margin: 6px 0 0; padding-left: 16px; color: #344054; }
 .order-person { margin: 0 0 10px; }
 .order-person:last-child { margin-bottom: 0; }
+.order-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.order-main { min-width: 0; }
 .order-person span { display: block; line-height: 1.45; }
+button.order-drop {
+  background: transparent;
+  border: 0;
+  color: #b42318;
+  padding: 0;
+  font-size: 12px;
+}
 .order-slots { margin: 2px 0 0; padding-left: 16px; }
 .admin-page { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .admin-page .channel { margin-bottom: 0; }

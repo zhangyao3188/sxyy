@@ -26,7 +26,9 @@ const ui = {
   loginQr: document.querySelector("#login-qr"),
   loginRefresh: document.querySelector("#login-refresh"),
   loginClose: document.querySelector("#login-close"),
-  orderBox: document.querySelector("#order-box")
+  orderBox: document.querySelector("#order-box"),
+  alarmToggle: document.querySelector("#alarm-toggle"),
+  alarmLabel: document.querySelector("#alarm-label")
 };
 
 const page = {
@@ -38,6 +40,7 @@ const page = {
   boards: [],
   selected: new Set(),
   channels: [],
+  monitorTab: "running",
   hits: [],
   accounts: [],
   activeAccountId: "",
@@ -55,6 +58,7 @@ const page = {
 const pendingStop = new Set();
 const pendingStart = new Set();
 const pendingDelete = new Set();
+const pendingDrop = new Set();
 const mobileQuery = window.matchMedia("(max-width: 980px)");
 
 function setStep(next) {
@@ -411,13 +415,25 @@ function fillChannel(card, channel) {
       else card.append(orders);
     }
     orders.replaceChildren();
-    channel.orders.forEach(function (item) {
-      const stateText = item.locked ? "已锁号" : item.blocked ? "已停止监控" : "有号后随机锁号";
+    channel.orders.slice().sort(function (a, b) {
+      return (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0);
+    }).forEach(function (item) {
+      if (item.locked) return;
+      const stateText = item.blocked ? "已停止监控" : "有号后随机锁号";
       const person = el("li", "order-person");
-      if (item.accountName) person.append(el("span", "", "微信：" + item.accountName));
-      person.append(el("span", "", "就诊人：" + (item.patientName || "")));
-      person.append(el("span", "", stateText));
-      if (item.blocked && item.blockReason) person.append(el("span", "", item.blockReason));
+      const head = el("div", "order-head");
+      const main = el("div", "order-main");
+      if (item.accountName) main.append(el("span", "", "微信：" + item.accountName));
+      main.append(el("span", "", "就诊人：" + (item.patientName || "")));
+      main.append(el("span", "", stateText));
+      if (item.blocked && item.blockReason) main.append(el("span", "", item.blockReason));
+      const drop = el("button", "order-drop", "删除");
+      drop.type = "button";
+      drop.setAttribute("data-drop-order", channel.id);
+      drop.setAttribute("data-account-id", item.accountId || "");
+      drop.setAttribute("data-patient-id", item.patientId || "");
+      head.append(main, drop);
+      person.append(head);
       const lines = personSlotLines(item, rows);
       if (lines.length) {
         const slots = el("ul", "order-slots");
@@ -457,12 +473,135 @@ function fillChannel(card, channel) {
   }
 }
 
+function stillMonitoring(channel) {
+  if (!channel || channel.status === "hit") return false;
+  if (channel.status !== "running" && channel.status !== "error" && channel.status !== "stopped") return false;
+  const orders = channel.orders || [];
+  if (!orders.length) return true;
+  return orders.some(function (item) {
+    return !item.locked;
+  });
+}
+
+function successRows() {
+  const rows = [];
+  page.channels.forEach(function (channel) {
+    (channel.orders || []).forEach(function (order) {
+      if (order.locked) rows.push({ channel: channel, order: order });
+    });
+  });
+  rows.sort(function (a, b) {
+    return String(b.order.lockedAt || "").localeCompare(String(a.order.lockedAt || ""));
+  });
+  return rows;
+}
+
+function clockLabel(value) {
+  const date = new Date(value || "");
+  if (!value || Number.isNaN(date.getTime())) return "";
+  const pad = function (item) {
+    return String(item).padStart(2, "0");
+  };
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
+
+function successSlotText(order) {
+  const slot = order.lockedSlot || {};
+  const line = [slot.hospitalname, slot.deptname, slot.workdate, slot.periodname, slot.starttime].filter(Boolean).join(" ");
+  if (line) return line;
+  const point = (order.points || [])[0] || {};
+  return [point.hospitalname, point.deptname, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
+}
+
+function fillSuccess(card, channel, order) {
+  let header = card.querySelector("header");
+  if (!header) {
+    header = el("header");
+    const who = el("div", "who");
+    who.append(avatar(channel.doctor.pictureurl, channel.doctor.doctorname));
+    const meta = el("div");
+    meta.append(el("div", "name"));
+    who.append(meta);
+    header.append(who);
+    header.append(el("span", "status hit", "已锁号"));
+    card.append(header);
+  }
+  header.querySelector(".name").textContent = channel.doctor.doctorname || "";
+  let body = card.querySelector(".order-lines");
+  if (!body) {
+    body = el("ul", "order-lines");
+    card.append(body);
+  }
+  body.replaceChildren();
+  const person = el("li", "order-person");
+  const when = clockLabel(order.lockedAt);
+  if (when) person.append(el("span", "success-time", "成功时间：" + when));
+  if (order.accountName) person.append(el("span", "", "微信：" + order.accountName));
+  person.append(el("span", "", "就诊人：" + (order.patientName || "")));
+  const slotText = successSlotText(order);
+  if (slotText) person.append(el("span", "", slotText));
+  body.append(person);
+  const finished = (channel.orders || []).every(function (item) {
+    return item.locked;
+  });
+  let actions = card.querySelector(".channel-actions");
+  if (finished) {
+    if (!actions) {
+      actions = el("div", "channel-actions");
+      const remove = el("button", "danger", "删除");
+      remove.type = "button";
+      remove.setAttribute("data-delete", channel.id);
+      actions.append(remove);
+      card.append(actions);
+    }
+  } else if (actions) {
+    actions.remove();
+  }
+}
+
+function paintMonitorTabs() {
+  const running = page.channels.filter(stillMonitoring).length;
+  const success = successRows().length;
+  document.querySelectorAll("[data-monitor-tab]").forEach(function (button) {
+    const tab = button.getAttribute("data-monitor-tab");
+    button.classList.toggle("active", tab === page.monitorTab);
+    button.textContent = tab === "success" ? "已成功 " + success : "监控中 " + running;
+  });
+}
+
 function renderChannels() {
-  const visible = page.channels.filter(function (item) {
-    return item.status === "running" || item.status === "error" || item.status === "stopped" || item.status === "hit";
+  paintMonitorTabs();
+  if (page.monitorTab === "success") {
+    const rows = successRows();
+    if (!rows.length) {
+      ui.channels.replaceChildren(el("p", "empty", "还没有锁单成功的记录。"));
+      return;
+    }
+    const seen = new Set();
+    const placeholder = ui.channels.querySelector(".empty");
+    if (placeholder) placeholder.remove();
+    rows.forEach(function (row) {
+      const key = row.channel.id + ":" + (row.order.patientId || row.order.patientName || "");
+      seen.add(key);
+      let card = ui.channels.querySelector('[data-success="' + key + '"]');
+      if (!card) {
+        card = el("article", "channel");
+        card.setAttribute("data-success", key);
+        ui.channels.append(card);
+      }
+      fillSuccess(card, row.channel, row.order);
+    });
+    ui.channels.querySelectorAll("[data-channel], [data-success]").forEach(function (card) {
+      const key = card.getAttribute("data-success");
+      if (!key || !seen.has(key)) card.remove();
+    });
+    return;
+  }
+  const visible = page.channels.filter(stillMonitoring).sort(function (a, b) {
+    return (a.status === "running" ? 0 : 1) - (b.status === "running" ? 0 : 1);
   });
   if (!visible.length) {
-    ui.channels.replaceChildren(el("p", "empty", "还没有监控通道。"));
+    ui.channels.replaceChildren(el("p", "empty", "还没有监控中的队列。"));
     return;
   }
   const placeholder = ui.channels.querySelector(".empty");
@@ -478,8 +617,9 @@ function renderChannels() {
     }
     fillChannel(card, channel);
   });
-  ui.channels.querySelectorAll("[data-channel]").forEach(function (card) {
-    if (!seen.has(card.getAttribute("data-channel"))) card.remove();
+  ui.channels.querySelectorAll("[data-channel], [data-success]").forEach(function (card) {
+    const id = card.getAttribute("data-channel");
+    if (!id || !seen.has(id)) card.remove();
   });
 }
 
@@ -892,7 +1032,51 @@ ui.intervalForm.addEventListener("submit", function (event) {
   });
 });
 
+document.querySelector(".monitor-tabs").addEventListener("click", function (event) {
+  const button = event.target.closest("[data-monitor-tab]");
+  if (!button) return;
+  page.monitorTab = button.getAttribute("data-monitor-tab");
+  renderChannels();
+});
+
+function dropKey(channelId, accountId, patientId) {
+  return String(channelId) + "\u0001" + String(accountId) + "\u0001" + String(patientId);
+}
+
+function dropPatient(channel, accountId, patientId) {
+  const key = dropKey(channel.id, accountId, patientId);
+  if (pendingDrop.has(key)) return;
+  pendingDrop.add(key);
+  channel.orders = (channel.orders || []).filter(function (item) {
+    return !(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId));
+  });
+  if (!channel.orders.length) {
+    pendingDelete.add(channel.id);
+    page.channels = page.channels.filter(function (item) {
+      return item.id !== channel.id;
+    });
+  }
+  renderChannels();
+  api("/api/monitors/" + encodeURIComponent(channel.id) + "/patient", {
+    accountId: accountId,
+    patientId: patientId
+  }).catch(function (error) {
+    pendingDrop.delete(key);
+    pendingDelete.delete(channel.id);
+    alert(error.message);
+  });
+}
+
 ui.channels.addEventListener("pointerdown", function (event) {
+  const drop = event.target.closest("[data-drop-order]");
+  if (drop) {
+    const id = drop.getAttribute("data-drop-order");
+    const channel = page.channels.find(function (item) {
+      return item.id === id;
+    });
+    if (channel) dropPatient(channel, drop.getAttribute("data-account-id"), drop.getAttribute("data-patient-id"));
+    return;
+  }
   const settings = event.target.closest("[data-settings]");
   if (settings) {
     const id = settings.getAttribute("data-settings");
@@ -953,8 +1137,104 @@ function applyState(data) {
   ui.tokenState.textContent = data.pushTokenSet ? "已填写" : "未填写";
   page.channels = data.channels || [];
   page.hits = data.hits || [];
+  noteLockAlarm(page.channels);
   renderChannels();
 }
+
+let alarmCtx = null;
+let alarmTimer = 0;
+let knownLocks = null;
+
+function ensureAudio() {
+  const AudioCtx = window.AudioContext || window.webkitAudioContext;
+  if (!AudioCtx) return null;
+  if (!alarmCtx) alarmCtx = new AudioCtx();
+  return alarmCtx;
+}
+
+function lockIdentity(channel, order) {
+  return [channel.id, order.accountId || "", order.patientId || order.patientName || ""].join("\u0001");
+}
+
+function noteLockAlarm(channels) {
+  const keys = new Set();
+  (channels || []).forEach(function (channel) {
+    (channel.orders || []).forEach(function (order) {
+      if (order.locked) keys.add(lockIdentity(channel, order));
+    });
+  });
+  if (!knownLocks) {
+    knownLocks = keys;
+    return;
+  }
+  let fresh = false;
+  keys.forEach(function (key) {
+    if (!knownLocks.has(key)) fresh = true;
+  });
+  knownLocks = keys;
+  if (fresh) startAlarm();
+}
+
+function playAlarmPulse() {
+  const ctx = alarmCtx;
+  if (!ctx || ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  [880, 1175].forEach(function (freq, index) {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    const start = now + index * 0.28;
+    osc.type = "sine";
+    osc.frequency.value = freq;
+    gain.gain.setValueAtTime(0.0001, start);
+    gain.gain.exponentialRampToValueAtTime(0.22, start + 0.02);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.2);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start(start);
+    osc.stop(start + 0.22);
+  });
+}
+
+function paintAlarm() {
+  const playing = Boolean(alarmTimer);
+  ui.alarmToggle.classList.toggle("playing", playing);
+  ui.alarmToggle.setAttribute("aria-pressed", playing ? "true" : "false");
+  ui.alarmLabel.textContent = playing ? "播放中" : "播放";
+}
+
+function startAlarm() {
+  const ctx = ensureAudio();
+  if (ctx && ctx.state === "suspended") ctx.resume();
+  if (!alarmTimer) {
+    alarmTimer = setInterval(playAlarmPulse, 1200);
+    playAlarmPulse();
+  }
+  paintAlarm();
+}
+
+function stopAlarm() {
+  if (alarmTimer) clearInterval(alarmTimer);
+  alarmTimer = 0;
+  paintAlarm();
+}
+
+document.addEventListener("pointerdown", function () {
+  const ctx = ensureAudio();
+  if (ctx && ctx.state === "suspended") ctx.resume();
+}, true);
+
+ui.alarmToggle.addEventListener("click", function () {
+  if (alarmTimer) {
+    stopAlarm();
+    return;
+  }
+  const ctx = ensureAudio();
+  if (ctx && ctx.state === "suspended") {
+    ctx.resume().then(startAlarm).catch(startAlarm);
+    return;
+  }
+  startAlarm();
+});
 
 const savedToken = sessionStorage.getItem("slot-push-token") || "";
 if (savedToken) ui.pushToken.value = savedToken;
@@ -969,9 +1249,21 @@ function listen() {
     pendingDelete.forEach(function (id) {
       if (!arrived.has(id)) pendingDelete.delete(id);
     });
+    pendingDrop.forEach(function (key) {
+      const parts = key.split("\u0001");
+      const found = (data.channels || []).find(function (channel) {
+        return channel.id === parts[0];
+      });
+      if (!found || !(found.orders || []).some(function (order) {
+        return String(order.accountId) === parts[1] && String(order.patientId) === parts[2];
+      })) pendingDrop.delete(key);
+    });
     page.channels = (data.channels || []).filter(function (channel) {
       return !pendingDelete.has(channel.id);
     }).map(function (channel) {
+      channel.orders = (channel.orders || []).filter(function (order) {
+        return !pendingDrop.has(dropKey(channel.id, order.accountId, order.patientId));
+      });
       if (pendingStop.has(channel.id) && channel.status === "running") {
         channel.status = "stopped";
         return channel;
@@ -985,6 +1277,7 @@ function listen() {
       return channel;
     });
     page.hits = data.hits || [];
+    noteLockAlarm(page.channels);
     renderChannels();
   });
   source.addEventListener("accounts", function (event) {

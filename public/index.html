@@ -16,6 +16,10 @@
       <span id="token-state">未填写</span>
     </form>
     <div class="account-box">
+      <button id="alarm-toggle" class="alarm-toggle" type="button" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.2 7.2a7 7 0 010 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+        <span id="alarm-label">播放</span>
+      </button>
       <button id="account-avatar" class="account-avatar" type="button" aria-label="微信账号">
         <span class="face-letter">登</span>
       </button>
@@ -109,7 +113,10 @@
     </section>
 
     <section class="panel panel-monitor">
-      <div class="panel-head"><h2>监控</h2></div>
+      <div class="monitor-tabs" role="tablist">
+        <button class="active" type="button" data-monitor-tab="running">监控中</button>
+        <button type="button" data-monitor-tab="success">已成功</button>
+      </div>
       <div id="channels" class="channels"></div>
     </section>
   </main>
