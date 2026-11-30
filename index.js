@@ -8,6 +8,8 @@ let env = require("./env");
 const PORT = Number(process.env.PORT) || 3780;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const LOG_DIR = path.join(__dirname, "logs");
+const DATA_DIR = path.join(__dirname, "data");
+const CHANNEL_FILE = path.join(DATA_DIR, "channels.json");
 
 const state = {
   pushToken: "",
@@ -83,9 +85,14 @@ function slotLogLine(doctorName, ok, opened) {
   return nowText() + "-获取医生【" + (doctorName || "未知") + "】号源信息：" + (ok ? "成功" : "失败") + "；" + matched;
 }
 
-function writeSlotLog(doctorName, ok, opened) {
-  const line = slotLogLine(doctorName, ok, opened);
-  const day = line.slice(0, 10);
+function writeSlotLog(doctorName, ok, opened, polls) {
+  const routine = ok && (!opened || !opened.length);
+  if (routine && (!polls || polls % 100 !== 0)) return;
+  const time = nowText();
+  const line = routine
+    ? time + "-医生【" + (doctorName || "未知") + "】已监控" + polls + "次"
+    : slotLogLine(doctorName, ok, opened);
+  const day = time.slice(0, 10);
   writeLog(day + ".log", [line, ""]);
   if (!ok) writeLog("error-log-" + day + ".log", [line, ""]);
 }
@@ -107,11 +114,50 @@ function publicChannel(channel) {
   };
 }
 
+function channelRecord(channel) {
+  return {
+    id: channel.id,
+    doctor: channel.doctor,
+    slots: channel.slots,
+    intervalMs: channel.intervalMs,
+    status: channel.status,
+    startedAt: channel.startedAt,
+    lastAt: channel.lastAt,
+    lastError: channel.lastError,
+    polls: channel.polls,
+    skipped: channel.skipped,
+    watch: channel.watch,
+    hit: channel.hit
+  };
+}
+
+function persistChannelsNow() {
+  try {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const body = JSON.stringify({
+      channelSeq: state.channelSeq,
+      channels: Array.from(state.channels.values()).map(channelRecord)
+    });
+    const temp = CHANNEL_FILE + ".tmp";
+    fs.writeFileSync(temp, body);
+    fs.renameSync(temp, CHANNEL_FILE);
+  } catch (error) {
+    console.log("保存监控缓存失败：" + error.message);
+  }
+}
+
+let persistTimer = null;
+function schedulePersist() {
+  clearTimeout(persistTimer);
+  persistTimer = setTimeout(persistChannelsNow, 300);
+}
+
 function broadcastChannels() {
   broadcast("channels", {
     channels: Array.from(state.channels.values()).map(publicChannel),
     hits: state.hits
   });
+  schedulePersist();
 }
 
 async function loggedCall(meta, service, apiPath, data, signal) {
@@ -171,6 +217,12 @@ function stopChannel(channel, status) {
     clearInterval(channel.timer);
     channel.timer = null;
   }
+  persistChannelsNow();
+}
+
+function logPollMilestone(channel) {
+  if (!channel.polls || channel.polls % 100 !== 0) return;
+  console.log("医生【" + (channel.doctor.doctorname || "未知") + "】已监控" + channel.polls + "次");
 }
 
 async function pollChannel(channel) {
@@ -219,8 +271,8 @@ async function pollChannel(channel) {
     channel.polls += 1;
     channel.lastAt = nowText();
     channel.lastError = "";
-    writeSlotLog(channel.doctor.doctorname, true, opened);
-    console.log("【" + channel.doctor.doctorname + "】-" + channel.polls);
+    writeSlotLog(channel.doctor.doctorname, true, opened, channel.polls);
+    logPollMilestone(channel);
     if (!channel.running) return;
     if (opened.length) {
       channel.status = "hit";
@@ -228,6 +280,19 @@ async function pollChannel(channel) {
       clearInterval(channel.timer);
       channel.timer = null;
       channel.watch = [];
+      channel.hit = opened.map(function (slot) {
+        return {
+          hospitalname: slot.hospitalname,
+          deptname: slot.deptname,
+          workdate: slot.workdate,
+          weekinfo: slot.weekinfo,
+          periodname: slot.periodname,
+          availablecount: slot.availablecount,
+          endtreat: slot.endtreat,
+          present: true
+        };
+      });
+      persistChannelsNow();
       try {
         await pushSlot(channel.doctor, opened, channel.lastAt.slice(0, 19));
       } catch (error) {
@@ -239,8 +304,8 @@ async function pollChannel(channel) {
     channel.polls += 1;
     channel.lastAt = nowText();
     channel.lastError = error.message;
-    writeSlotLog(channel.doctor.doctorname, false, []);
-    console.log("【" + channel.doctor.doctorname + "】-" + channel.polls);
+    writeSlotLog(channel.doctor.doctorname, false, [], channel.polls);
+    logPollMilestone(channel);
     if (error.auth) {
       stopChannel(channel, "error");
       state.channels.forEach(function (item) {
@@ -286,37 +351,128 @@ function removeChannel(channel) {
     channel.timer = null;
   }
   state.channels.delete(channel.id);
+  persistChannelsNow();
   broadcastChannels();
 }
 
-function startChannel(doctor, selected, intervalMs) {
-  const existing = Array.from(state.channels.values()).find(function (item) {
-    return String(item.doctor.id) === String(doctor.id) && item.running;
-  });
-  if (existing) stopChannel(existing, "stopped");
+function doctorKey(channel) {
+  const doctor = (channel && channel.doctor) || {};
+  if (doctor.id != null && String(doctor.id) !== "") return "id:" + String(doctor.id);
+  if (doctor.unique_code) return "code:" + String(doctor.unique_code);
+  return "name:" + String(doctor.doctorname || (channel && channel.id) || "");
+}
 
-  const channel = {
-    id: "c" + ++state.channelSeq,
-    doctor: doctor,
-    slots: selected,
-    intervalMs: intervalMs,
-    status: "running",
-    running: true,
-    busy: false,
-    startedAt: nowText(),
-    lastAt: "",
-    lastError: "",
-    polls: 0,
-    skipped: 0,
-    watch: [],
-    hit: null,
-    timer: null
-  };
-  state.channels.set(channel.id, channel);
-  channel.timer = setInterval(function () {
+function mergeSlotLists(lists) {
+  const seen = new Set();
+  const merged = [];
+  lists.forEach(function (list) {
+    (list || []).forEach(function (slot) {
+      const key = slots.slotKey(slot);
+      if (seen.has(key)) return;
+      seen.add(key);
+      merged.push(slot);
+    });
+  });
+  return merged;
+}
+
+function disposeChannel(channel) {
+  if (!channel) return;
+  channel.running = false;
+  if (channel.abort) {
+    channel.abort.abort();
+    channel.abort = null;
+  }
+  if (channel.timer) {
+    clearInterval(channel.timer);
+    channel.timer = null;
+  }
+  state.channels.delete(channel.id);
+}
+
+function consolidateChannels() {
+  const groups = new Map();
+  state.channels.forEach(function (channel) {
+    const key = doctorKey(channel);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(channel);
+  });
+  groups.forEach(function (group) {
+    if (group.length < 2) return;
+    const keeper = group.find(function (item) {
+      return item.status === "running";
+    }) || group.slice().sort(function (a, b) {
+      return String(b.startedAt || "").localeCompare(String(a.startedAt || ""));
+    })[0];
+    keeper.slots = mergeSlotLists(group.map(function (item) {
+      return item.slots;
+    }));
+    const anyRunning = group.some(function (item) {
+      return item.status === "running";
+    });
+    const anyPending = group.some(function (item) {
+      return item.status !== "hit";
+    });
+    if (anyRunning) keeper.status = "running";
+    else if (anyPending && keeper.status === "hit") keeper.status = "stopped";
+    group.forEach(function (item) {
+      if (item !== keeper) disposeChannel(item);
+    });
+  });
+}
+
+function startChannel(doctor, selected, intervalMs) {
+  const key = doctorKey({ doctor: doctor });
+  const same = Array.from(state.channels.values()).filter(function (item) {
+    return doctorKey(item) === key;
+  });
+  const merged = mergeSlotLists(same.map(function (item) {
+    return item.slots;
+  }).concat([selected]));
+  let channel = same.find(function (item) {
+    return item.running;
+  }) || same[0];
+  same.forEach(function (item) {
+    if (item !== channel) disposeChannel(item);
+  });
+  if (!channel) {
+    channel = {
+      id: "c" + ++state.channelSeq,
+      doctor: doctor,
+      slots: merged,
+      intervalMs: intervalMs,
+      status: "running",
+      running: true,
+      busy: false,
+      startedAt: nowText(),
+      lastAt: "",
+      lastError: "",
+      polls: 0,
+      skipped: 0,
+      watch: [],
+      hit: null,
+      timer: null,
+      abort: null
+    };
+    state.channels.set(channel.id, channel);
+    channel.timer = setInterval(function () {
+      pollChannel(channel);
+    }, intervalMs);
     pollChannel(channel);
-  }, intervalMs);
-  pollChannel(channel);
+  } else {
+    channel.doctor = doctor;
+    channel.slots = merged;
+    channel.intervalMs = intervalMs;
+    if (channel.running) {
+      if (channel.timer) clearInterval(channel.timer);
+      channel.timer = setInterval(function () {
+        pollChannel(channel);
+      }, intervalMs);
+    } else {
+      resumeChannel(channel);
+    }
+  }
+  persistChannelsNow();
   broadcastChannels();
   return channel;
 }
@@ -589,6 +745,75 @@ const server = http.createServer(async function (req, res) {
     sendJson(res, status, { message: error.message || "服务异常" });
   }
 });
+
+function restoreChannels() {
+  let raw = "";
+  try {
+    raw = fs.readFileSync(CHANNEL_FILE, "utf8");
+  } catch (error) {
+    if (error.code !== "ENOENT") console.log("读取监控缓存失败：" + error.message);
+    return;
+  }
+  let data = null;
+  try {
+    data = JSON.parse(raw);
+  } catch (error) {
+    console.log("监控缓存无法解析，已忽略");
+    return;
+  }
+  const list = Array.isArray(data.channels) ? data.channels : [];
+  let maxSeq = Number(data.channelSeq) || 0;
+  list.forEach(function (item) {
+    if (!item || !item.id || !item.doctor) return;
+    const seq = Number(String(item.id).replace(/\D/g, "")) || 0;
+    if (seq > maxSeq) maxSeq = seq;
+    state.channels.set(item.id, {
+      id: item.id,
+      doctor: item.doctor,
+      slots: Array.isArray(item.slots) ? item.slots : [],
+      intervalMs: Math.max(1000, Number(item.intervalMs) || 1000),
+      status: item.status === "hit" ? "hit" : (item.status || "stopped"),
+      running: false,
+      busy: false,
+      startedAt: item.startedAt || "",
+      lastAt: item.lastAt || "",
+      lastError: item.lastError || "",
+      polls: Number(item.polls) || 0,
+      skipped: Number(item.skipped) || 0,
+      watch: Array.isArray(item.watch) ? item.watch : [],
+      hit: item.hit || null,
+      timer: null,
+      abort: null
+    });
+  });
+  state.channelSeq = maxSeq;
+  consolidateChannels();
+  const newest = new Map();
+  state.channels.forEach(function (channel) {
+    if (channel.status === "hit") return;
+    const doctorId = String((channel.doctor && channel.doctor.id) || channel.id);
+    const prev = newest.get(doctorId);
+    if (!prev || String(channel.startedAt || "") >= String(prev.startedAt || "")) newest.set(doctorId, channel);
+  });
+  let resumed = 0;
+  let kept = 0;
+  state.channels.forEach(function (channel) {
+    if (channel.status === "hit") {
+      kept += 1;
+      return;
+    }
+    const doctorId = String((channel.doctor && channel.doctor.id) || channel.id);
+    if (!channel.doctor.unique_code || !channel.slots.length || newest.get(doctorId) !== channel) {
+      channel.status = "stopped";
+      return;
+    }
+    resumeChannel(channel);
+    resumed += 1;
+  });
+  if (resumed || kept) console.log("已恢复监控缓存：继续监控 " + resumed + " 个，已成功不再启动 " + kept + " 个");
+}
+
+restoreChannels();
 
 server.listen(PORT, "0.0.0.0", function () {
   console.log("号源监控已启动 http://0.0.0.0:" + PORT);

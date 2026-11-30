@@ -265,8 +265,8 @@ function fillChannel(card, channel) {
     error.remove();
   }
   let list = card.querySelector(".watch");
-  const showWatch = channel.status !== "hit" && channel.watch && channel.watch.length;
-  if (showWatch) {
+  const rows = channel.status === "hit" ? (channel.hit || []) : (channel.watch || []);
+  if (rows.length) {
     if (!list) {
       list = el("ul", "watch");
       const stop = card.querySelector("[data-stop]");
@@ -274,7 +274,7 @@ function fillChannel(card, channel) {
       else card.append(list);
     }
     list.replaceChildren();
-    channel.watch.forEach(function (item) {
+    rows.forEach(function (item) {
       list.append(el("li", "", watchText(item)));
     });
   } else if (list) {
