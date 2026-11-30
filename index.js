@@ -3,11 +3,16 @@ const fs = require("fs");
 const path = require("path");
 const { callApi } = require("./uhapi");
 const slots = require("./slots");
+const order = require("./order");
 let env = require("./env");
+order.configure(function () {
+  return env;
+});
 
 const PORT = Number(process.env.PORT) || 3780;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const LOG_DIR = path.join(__dirname, "logs");
+const ORDER_LOG_DIR = path.join(LOG_DIR, "order-log");
 const DATA_DIR = path.join(__dirname, "data");
 const CHANNEL_FILE = path.join(DATA_DIR, "channels.json");
 
@@ -78,6 +83,11 @@ function writeLog(fileName, lines) {
   fs.appendFile(path.join(LOG_DIR, fileName), lines.join("\n") + "\n", function () {});
 }
 
+function writeOrderLog(lines) {
+  fs.mkdirSync(ORDER_LOG_DIR, { recursive: true });
+  fs.appendFile(path.join(ORDER_LOG_DIR, nowText().slice(0, 10) + ".log"), lines.join("\n") + "\n", function () {});
+}
+
 function slotLogLine(doctorName, ok, opened) {
   const matched = ok && opened && opened.length
     ? "匹配到指定号源：" + opened.map(slotLine).join("、")
@@ -85,16 +95,42 @@ function slotLogLine(doctorName, ok, opened) {
   return nowText() + "-获取医生【" + (doctorName || "未知") + "】号源信息：" + (ok ? "成功" : "失败") + "；" + matched;
 }
 
-function writeSlotLog(doctorName, ok, opened, polls) {
+function writeSlotLog(doctorName, ok, opened, polls, errorMessage) {
   const routine = ok && (!opened || !opened.length);
   if (routine && (!polls || polls % 100 !== 0)) return;
   const time = nowText();
   const line = routine
     ? time + "-医生【" + (doctorName || "未知") + "】已监控" + polls + "次"
-    : slotLogLine(doctorName, ok, opened);
-  const day = time.slice(0, 10);
-  writeLog(day + ".log", [line, ""]);
-  if (!ok) writeLog("error-log-" + day + ".log", [line, ""]);
+    : ok
+      ? slotLogLine(doctorName, ok, opened)
+      : time + "-获取医生【" + (doctorName || "未知") + "】号源信息：失败；" + (errorMessage || "请求失败");
+  writeLog(time.slice(0, 10) + ".log", [line, ""]);
+}
+
+function logJson(value) {
+  if (value == null) return "";
+  let text = "";
+  try {
+    text = typeof value === "string" ? value : JSON.stringify(value);
+  } catch (error) {
+    text = String(value);
+  }
+  if (text.length > 4000) return text.slice(0, 4000) + "…";
+  return text;
+}
+
+function writeApiError(meta, service, apiPath, data, error) {
+  if (!error || error.name === "AbortError") return;
+  const record = error.record || {};
+  const time = nowText();
+  const doctorName = (meta && (meta.doctorName || meta.title)) || "未知";
+  writeLog("error-log-" + time.slice(0, 10) + ".log", [
+    time + "-医生【" + doctorName + "】" + (error.message || "请求失败"),
+    "接口：" + service + "/" + apiPath,
+    "入参：" + logJson(record.request != null ? record.request : data),
+    "出参：" + logJson(record.response),
+    ""
+  ]);
 }
 
 function publicChannel(channel) {
@@ -110,7 +146,8 @@ function publicChannel(channel) {
     polls: channel.polls,
     skipped: channel.skipped,
     watch: channel.watch,
-    hit: channel.hit
+    hit: channel.hit,
+    orders: (channel.orders || []).map(order.publicOrder)
   };
 }
 
@@ -127,7 +164,8 @@ function channelRecord(channel) {
     polls: channel.polls,
     skipped: channel.skipped,
     watch: channel.watch,
-    hit: channel.hit
+    hit: channel.hit,
+    orders: channel.orders || []
   };
 }
 
@@ -161,8 +199,13 @@ function broadcastChannels() {
 }
 
 async function loggedCall(meta, service, apiPath, data, signal) {
-  const record = await callApi(service, apiPath, data, signal);
-  return record.response;
+  try {
+    const record = await callApi(service, apiPath, data, signal);
+    return record.response;
+  } catch (error) {
+    writeApiError(meta, service, apiPath, data, error);
+    throw error;
+  }
 }
 
 function doctorProfile(raw, fallback) {
@@ -274,24 +317,41 @@ async function pollChannel(channel) {
     writeSlotLog(channel.doctor.doctorname, true, opened, channel.polls);
     logPollMilestone(channel);
     if (!channel.running) return;
-    if (opened.length) {
-      channel.status = "hit";
-      channel.running = false;
-      clearInterval(channel.timer);
-      channel.timer = null;
-      channel.watch = [];
-      channel.hit = opened.map(function (slot) {
-        return {
-          hospitalname: slot.hospitalname,
-          deptname: slot.deptname,
-          workdate: slot.workdate,
-          weekinfo: slot.weekinfo,
-          periodname: slot.periodname,
-          availablecount: slot.availablecount,
-          endtreat: slot.endtreat,
-          present: true
-        };
-      });
+    if (!opened.length) channel.orderAnnounced = "";
+    if (opened.length && channel.orders && channel.orders.length) {
+      try {
+        const outcome = await order.lockOpened(channel, opened, {
+          detectedAt: channel.lastAt.slice(0, 19),
+          pushFound: function (points) {
+            return pushSlot(channel.doctor, points.map(function (point) {
+              return {
+                hospitalname: point.hospitalname,
+                deptname: point.deptname,
+                workdate: point.workdate,
+                weekinfo: point.weekinfo,
+                periodname: [point.periodname, point.starttime].filter(Boolean).join(" "),
+                availablecount: null
+              };
+            }), channel.lastAt.slice(0, 19), "监控成功");
+          },
+          pushResult: function (results) {
+            return pushOrderResult(channel.doctor, results);
+          }
+        });
+        if (outcome.rescan) {
+          channel.lastError = "微信登录已过期，请重新扫码";
+          broadcast("accounts", order.listAccounts());
+        }
+        if (outcome.stop && outcome.blocked) stopForBlock(channel);
+        else if (outcome.stop) finishHit(channel, opened);
+        persistChannelsNow();
+      } catch (error) {
+        if (!channel.running || error.name === "AbortError") return;
+        channel.lastError = error.message || "锁号失败";
+        if (error.scanExpired) broadcast("accounts", order.listAccounts());
+      }
+    } else if (opened.length) {
+      finishHit(channel, opened);
       persistChannelsNow();
       try {
         await pushSlot(channel.doctor, opened, channel.lastAt.slice(0, 19));
@@ -304,7 +364,7 @@ async function pollChannel(channel) {
     channel.polls += 1;
     channel.lastAt = nowText();
     channel.lastError = error.message;
-    writeSlotLog(channel.doctor.doctorname, false, [], channel.polls);
+    writeSlotLog(channel.doctor.doctorname, false, [], channel.polls, error.message);
     logPollMilestone(channel);
     if (error.auth) {
       stopChannel(channel, "error");
@@ -317,6 +377,37 @@ async function pollChannel(channel) {
     channel.busy = false;
     broadcastChannels();
   }
+}
+
+function stopForBlock(channel) {
+  const reasons = (channel.orders || []).filter(function (item) {
+    return item.blocked && item.blockReason;
+  }).map(function (item) {
+    return [item.patientName, item.blockReason].filter(Boolean).join(" ");
+  });
+  const line = nowText() + "-医生【" + (channel.doctor.doctorname || "") + "】非库存原因下单失败，已停止监控" + (reasons.length ? "：" + reasons.join("；") : "");
+  writeOrderLog([line, ""]);
+  stopChannel(channel, "stopped");
+}
+
+function finishHit(channel, opened) {
+  channel.status = "hit";
+  channel.running = false;
+  clearInterval(channel.timer);
+  channel.timer = null;
+  if (channel.abort) channel.abort.abort();
+  channel.hit = opened.map(function (slot) {
+    return {
+      hospitalname: slot.hospitalname,
+      deptname: slot.deptname,
+      workdate: slot.workdate,
+      weekinfo: slot.weekinfo,
+      periodname: slot.periodname,
+      availablecount: slot.availablecount,
+      endtreat: slot.endtreat,
+      present: true
+    };
+  });
 }
 
 function resumeChannel(channel) {
@@ -407,6 +498,9 @@ function consolidateChannels() {
     keeper.slots = mergeSlotLists(group.map(function (item) {
       return item.slots;
     }));
+    keeper.orders = order.mergeTargets(group.map(function (item) {
+      return item.orders;
+    }));
     const anyRunning = group.some(function (item) {
       return item.status === "running";
     });
@@ -421,7 +515,7 @@ function consolidateChannels() {
   });
 }
 
-function startChannel(doctor, selected, intervalMs) {
+function startChannel(doctor, selected, intervalMs, targets) {
   const key = doctorKey({ doctor: doctor });
   const same = Array.from(state.channels.values()).filter(function (item) {
     return doctorKey(item) === key;
@@ -451,6 +545,8 @@ function startChannel(doctor, selected, intervalMs) {
       skipped: 0,
       watch: [],
       hit: null,
+      orders: targets || [],
+      orderAnnounced: "",
       timer: null,
       abort: null
     };
@@ -463,11 +559,18 @@ function startChannel(doctor, selected, intervalMs) {
     channel.doctor = doctor;
     channel.slots = merged;
     channel.intervalMs = intervalMs;
+    if (targets && targets.length) channel.orders = order.mergeTargets([channel.orders, targets]);
+    const pendingOrder = (channel.orders || []).some(function (item) {
+      return !item.locked;
+    });
     if (channel.running) {
       if (channel.timer) clearInterval(channel.timer);
       channel.timer = setInterval(function () {
         pollChannel(channel);
       }, intervalMs);
+    } else if (channel.orders && channel.orders.length && !pendingOrder) {
+      channel.status = "hit";
+      channel.running = false;
     } else {
       resumeChannel(channel);
     }
@@ -568,16 +671,11 @@ async function sendPush(token, title, content) {
   if (!body || body.code != 200) throw new Error((body && body.msg) || "推送失败");
 }
 
-async function pushSlot(doctor, opened, detectedAt) {
+async function pushAll(title, lines, doctor) {
   const tokens = configuredTokens();
   if (!tokens.length) throw new Error("未配置推送 token");
   const jump = await doctorJump(doctor);
-  const lines = [
-    [doctor.doctorname, doctor.doctorrank].filter(Boolean).join(" "),
-    "检测到有号：" + detectedAt
-  ].concat(opened.map(slotLine));
   const content = lines.map(escapeHtml).join("<br>") + "<br><a href=\"" + escapeHtml(jump) + "\">打开" + escapeHtml(doctor.doctorname || "医生") + "主页</a>";
-  const title = (doctor.doctorname || "医生") + " 有号";
   const results = await Promise.all(tokens.map(function (token) {
     return sendPush(token, title, content).then(function () {
       return "";
@@ -587,6 +685,26 @@ async function pushSlot(doctor, opened, detectedAt) {
   }));
   const failed = results.filter(Boolean);
   if (failed.length) throw new Error("推送失败 " + failed.length + "/" + tokens.length + "：" + failed[0]);
+}
+
+async function pushSlot(doctor, opened, detectedAt, titlePrefix) {
+  const lines = [
+    [doctor.doctorname, doctor.doctorrank].filter(Boolean).join(" "),
+    (titlePrefix || "检测到有号") + "：" + detectedAt
+  ].concat(opened.map(slotLine));
+  await pushAll((doctor.doctorname || "医生") + " " + (titlePrefix || "有号"), lines, doctor);
+}
+
+async function pushOrderResult(doctor, records) {
+  const lines = ["下单结果"];
+  (records || []).forEach(function (item) {
+    lines.push([item.patientName, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" "));
+    (item.attempts || []).forEach(function (attempt, index) {
+      lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || ""));
+    });
+  });
+  await pushAll((doctor.doctorname || "医生") + " 下单结果", lines, doctor);
+  writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】" + lines.slice(1).join("；"), ""]);
 }
 
 function snapshot() {
@@ -659,10 +777,11 @@ const server = http.createServer(async function (req, res) {
           currentPageNo: page
         }
       );
-      const doctors = listFromSearch(decoded).map(normalizeDoctor).filter(function (item) {
+      const raw = listFromSearch(decoded);
+      const doctors = raw.map(normalizeDoctor).filter(function (item) {
         return item.id;
       });
-      return sendJson(res, 200, { doctors: doctors, page: page });
+      return sendJson(res, 200, { doctors: doctors, page: page, hasMore: raw.length >= 20 });
     }
 
     if (req.method === "POST" && url.pathname === "/api/doctors/schedule") {
@@ -704,7 +823,8 @@ const server = http.createServer(async function (req, res) {
       if (!configuredTokens().length) return sendJson(res, 400, { message: "请先在 env.js 中填写推送 token" });
       if (!doctor.unique_code) return sendJson(res, 400, { message: "医生资料不完整" });
       if (!selected.length) return sendJson(res, 400, { message: "请选择日期时段" });
-      const channel = startChannel(doctor, selected, intervalMs);
+      const targets = body.orders ? order.normalizeTargets(body.orders) : [];
+      const channel = startChannel(doctor, selected, intervalMs, targets);
       return sendJson(res, 200, { channel: publicChannel(channel) });
     }
 
@@ -727,6 +847,88 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, { deleted: true });
     }
 
+    if (req.method === "GET" && url.pathname === "/admin") {
+      return sendFile(res, path.join(PUBLIC_DIR, "admin.html"));
+    }
+
+    const avatarMatch = url.pathname.match(/^\/api\/accounts\/([^/]+)\/avatar$/);
+  if (req.method === "GET" && avatarMatch) {
+    const image = await order.fetchAvatar(decodeURIComponent(avatarMatch[1]));
+    res.writeHead(200, {
+      "Content-Type": image.type,
+      "Cache-Control": "private, max-age=300"
+    });
+    res.end(image.body);
+    return;
+  }
+
+  if (req.method === "GET" && url.pathname === "/api/accounts") {
+      return sendJson(res, 200, order.listAccounts());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/scan") {
+      return sendJson(res, 200, await order.startScan());
+    }
+
+    const scanPoll = url.pathname.match(/^\/api\/accounts\/scan\/([^/]+)$/);
+    if (req.method === "GET" && scanPoll) {
+      return sendJson(res, 200, await order.pollScan(decodeURIComponent(scanPoll[1])));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients") {
+      const body = await readBody(req);
+      try {
+        const account = await order.refreshPatients(body.id);
+        return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/active") {
+      const body = await readBody(req);
+      const account = order.setActive(body.id);
+      return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/remove") {
+      const body = await readBody(req);
+      const accountId = String(body.id || "");
+      Array.from(state.channels.values()).forEach(function (channel) {
+        const orders = channel.orders || [];
+        if (!orders.some(function (item) { return String(item.accountId) === accountId; })) return;
+        channel.orders = orders.filter(function (item) { return String(item.accountId) !== accountId; });
+        if (!channel.orders.length) removeChannel(channel);
+      });
+      persistChannelsNow();
+      broadcastChannels();
+      return sendJson(res, 200, order.removeAccount(accountId));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/resources") {
+      const body = await readBody(req);
+      return sendJson(res, 200, await order.loadResources(body.accountId, body.works));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/admin/login") {
+      const body = await readBody(req);
+      const token = order.loginAdmin(body.password);
+      res.setHeader("Set-Cookie", "admin_session=" + token + "; HttpOnly; Path=/; SameSite=Lax");
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/admin/logout") {
+      order.logoutAdmin(req);
+      res.setHeader("Set-Cookie", "admin_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax");
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/admin/records") {
+      if (!order.adminCookie(req)) return sendJson(res, 401, { message: "请先登录" });
+      return sendJson(res, 200, { records: order.listRecords() });
+    }
+
     if (req.method === "GET") {
       const rel = decodeURIComponent(url.pathname === "/" ? "index.html" : url.pathname).replace(/^[/\\]+/, "");
       const filePath = path.resolve(PUBLIC_DIR, rel);
@@ -741,7 +943,7 @@ const server = http.createServer(async function (req, res) {
 
     sendJson(res, 404, { message: "Not found" });
   } catch (error) {
-    const status = error.auth ? 401 : 500;
+    const status = error.status || (error.auth ? 401 : 500);
     sendJson(res, status, { message: error.message || "服务异常" });
   }
 });
@@ -782,6 +984,8 @@ function restoreChannels() {
       skipped: Number(item.skipped) || 0,
       watch: Array.isArray(item.watch) ? item.watch : [],
       hit: item.hit || null,
+      orders: Array.isArray(item.orders) ? item.orders : [],
+      orderAnnounced: "",
       timer: null,
       abort: null
     });
@@ -797,9 +1001,16 @@ function restoreChannels() {
   });
   let resumed = 0;
   let kept = 0;
+  let held = 0;
   state.channels.forEach(function (channel) {
+    if (channel.orders.length && channel.orders.every(function (item) { return item.locked; })) channel.status = "hit";
     if (channel.status === "hit") {
       kept += 1;
+      return;
+    }
+    if (channel.orders.length && channel.orders.some(function (item) { return item.blocked; }) && channel.orders.every(function (item) { return item.locked || item.blocked; })) {
+      channel.status = "stopped";
+      held += 1;
       return;
     }
     const doctorId = String((channel.doctor && channel.doctor.id) || channel.id);
@@ -810,7 +1021,7 @@ function restoreChannels() {
     resumeChannel(channel);
     resumed += 1;
   });
-  if (resumed || kept) console.log("已恢复监控缓存：继续监控 " + resumed + " 个，已成功不再启动 " + kept + " 个");
+  if (resumed || kept || held) console.log("已恢复监控缓存：继续监控 " + resumed + " 个，已成功不再启动 " + kept + " 个，非库存失败不再启动 " + held + " 个");
 }
 
 restoreChannels();

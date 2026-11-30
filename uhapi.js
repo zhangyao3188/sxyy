@@ -4,7 +4,9 @@ const BASE = "https://uhapi.sxyygh.com/";
 const PREFIX = {
   patient: "patient/",
   oralcolumn: "oralcolumn/",
-  native: "native/"
+  native: "native/",
+  api: "api/",
+  user: "user/"
 };
 
 function ApiError(message, record) {
@@ -14,7 +16,8 @@ function ApiError(message, record) {
   return error;
 }
 
-async function callApi(service, apiPath, data, signal) {
+async function callApi(service, apiPath, data, signal, options) {
+  options = options || {};
   const prefix = PREFIX[service];
   if (!prefix) throw new Error("未知服务 " + service);
   const url = BASE + prefix + apiPath;
@@ -31,6 +34,7 @@ async function callApi(service, apiPath, data, signal) {
     Referer: "https://servicewechat.com/wx2184acfbec0b5f08/755/page-frame.html",
     "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 MicroMessenger/8.0.49"
   };
+  if (options.ticket) headers.ticket = options.ticket;
   let response;
   const timeout = AbortSignal.timeout(15000);
   const usedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
@@ -76,7 +80,12 @@ async function callApi(service, apiPath, data, signal) {
 
   if (wrapper && wrapper.code == 403) {
     record.auth = true;
-    record.error = wrapper.msg || "接口拒绝访问";
+    record.error = wrapper.msg || "小程序登录已过期";
+    throw ApiError(record.error, record);
+  }
+  if (plain && !Array.isArray(plain) && plain.code == 403) {
+    record.auth = true;
+    record.error = plain.msg || "小程序登录已过期";
     throw ApiError(record.error, record);
   }
   if (!response.ok || (wrapper && wrapper.code == 0)) {

@@ -6,9 +6,22 @@ const ui = {
   loadMore: document.querySelector("#load-more"),
   schedule: document.querySelector("#schedule"),
   start: document.querySelector("#start-monitor"),
-  selectAll: document.querySelector("#select-all"),
   interval: document.querySelector("#interval"),
-  channels: document.querySelector("#channels")
+  channels: document.querySelector("#channels"),
+  accountAvatar: document.querySelector("#account-avatar"),
+  scanHint: document.querySelector("#scan-hint"),
+  accountMask: document.querySelector("#account-mask"),
+  accountCurrent: document.querySelector("#account-current"),
+  accountList: document.querySelector("#account-list"),
+  accountClose: document.querySelector("#account-close"),
+  clearAccount: document.querySelector("#clear-account"),
+  loginAccount: document.querySelector("#login-account"),
+  loginMask: document.querySelector("#login-mask"),
+  loginMessage: document.querySelector("#login-message"),
+  loginQr: document.querySelector("#login-qr"),
+  loginRefresh: document.querySelector("#login-refresh"),
+  loginClose: document.querySelector("#login-close"),
+  orderBox: document.querySelector("#order-box")
 };
 
 const page = {
@@ -20,7 +33,18 @@ const page = {
   boards: [],
   selected: new Set(),
   channels: [],
-  hits: []
+  hits: [],
+  accounts: [],
+  activeAccountId: "",
+  patients: [],
+  refreshingPatients: false,
+  pickedPatients: new Set(),
+  resourceGroups: [],
+  pickedPoints: new Set(),
+  manualTimes: {},
+  anyGroups: new Set(),
+  scanTimer: 0,
+  scanId: ""
 };
 
 const pendingStop = new Set();
@@ -105,13 +129,31 @@ function allCells() {
 }
 
 function syncActions() {
-  const cells = allCells();
-  const allOn = cells.length > 0 && cells.every(function (cell) {
-    return page.selected.has(slotIdentity(cell));
-  });
-  ui.selectAll.disabled = cells.length === 0;
-  ui.selectAll.textContent = allOn ? "取消全选" : "全选";
   ui.start.disabled = page.selected.size === 0;
+  renderOrderBox();
+}
+
+function doctorPlace(doctor) {
+  return [doctor.hospitalname, doctor.deptname].filter(Boolean).join(" · ");
+}
+
+function mergeDoctors(list) {
+  const map = new Map();
+  list.forEach(function (doctor) {
+    const key = doctor.unique_code ? "code:" + doctor.unique_code : "id:" + doctor.id;
+    const place = doctorPlace(doctor);
+    const prev = map.get(key);
+    if (!prev) {
+      const copy = Object.assign({}, doctor);
+      copy.places = doctor.places && doctor.places.length ? doctor.places.slice() : (place ? [place] : []);
+      map.set(key, copy);
+      return;
+    }
+    if (place && prev.places.indexOf(place) < 0) prev.places.push(place);
+    if (!prev.pictureurl && doctor.pictureurl) prev.pictureurl = doctor.pictureurl;
+    if (!prev.skill && doctor.skill) prev.skill = doctor.skill;
+  });
+  return Array.from(map.values());
 }
 
 function renderDoctors() {
@@ -125,7 +167,8 @@ function renderDoctors() {
     card.type = "button";
     card.append(avatar(doctor.pictureurl, doctor.doctorname));
     const info = el("div");
-    const place = [doctor.hospitalname, doctor.deptname].filter(Boolean).join(" · ");
+    const places = doctor.places && doctor.places.length ? doctor.places : [doctorPlace(doctor)].filter(Boolean);
+    const place = places.length > 1 ? places[0] + " 等" + places.length + "处" : (places[0] || "");
     const title = el("div", "title-line");
     const nameText = [doctor.doctorname || "未命名", doctor.doctorrank].filter(Boolean).join(" ");
     title.append(el("span", "name", doctor.doctorname || "未命名"));
@@ -133,14 +176,14 @@ function renderDoctors() {
     title.title = nameText;
     info.append(title);
     const sub = el("div", "sub", place);
-    sub.title = place;
+    sub.title = places.join("\n");
     info.append(sub);
     if (doctor.skill) {
       const skill = el("div", "skill", doctor.skill);
       skill.title = doctor.skill;
       info.append(skill);
     }
-    card.title = [nameText, place, doctor.skill].filter(Boolean).join("\n");
+    card.title = [nameText, places.join("\n"), doctor.skill].filter(Boolean).join("\n");
     info.className = "info";
     card.append(info);
     card.addEventListener("click", function () {
@@ -280,6 +323,21 @@ function fillChannel(card, channel) {
   } else if (list) {
     list.remove();
   }
+  let orders = card.querySelector(".order-lines");
+  if (channel.orders && channel.orders.length) {
+    if (!orders) {
+      orders = el("ul", "order-lines");
+      card.append(orders);
+    }
+    orders.replaceChildren();
+    channel.orders.forEach(function (item) {
+      const stateText = item.locked ? "已锁号" : item.blocked ? "已停止监控" : "有号后随机锁号";
+      orders.append(el("li", "", ["就诊人：" + (item.patientName || ""), stateText].filter(Boolean).join(" ")));
+      if (item.blocked && item.blockReason) orders.append(el("li", "", item.blockReason));
+    });
+  } else if (orders) {
+    orders.remove();
+  }
   let stop = card.querySelector("[data-stop]");
   let actions = card.querySelector(".channel-actions");
   if (channel.status === "running") {
@@ -332,6 +390,292 @@ function renderChannels() {
   });
 }
 
+function activeAccount() {
+  return page.accounts.find(function (account) {
+    return String(account.id) === String(page.activeAccountId);
+  }) || null;
+}
+
+function accountImage(account) {
+  const image = el("img", "face-img");
+  image.alt = "";
+  image.src = "/api/accounts/" + encodeURIComponent(account.id) + "/avatar";
+  image.addEventListener("error", function () {
+    image.remove();
+  });
+  return image;
+}
+
+function paintAccountButton(account) {
+  ui.accountAvatar.replaceChildren();
+  ui.accountAvatar.classList.remove("expired");
+  ui.scanHint.classList.add("hidden");
+  if (!account) {
+    ui.accountAvatar.append(el("span", "face-letter", "+"));
+    ui.accountAvatar.setAttribute("aria-label", "登录下单账号");
+    return;
+  }
+  ui.accountAvatar.append(el("span", "face-letter", (account.nickname || "微").slice(0, 1)));
+  ui.accountAvatar.append(accountImage(account));
+  ui.accountAvatar.setAttribute("aria-label", account.scanExpired ? "微信登录已过期，请重新扫码" : (account.nickname || "微信账号"));
+  ui.accountAvatar.classList.toggle("expired", Boolean(account.scanExpired));
+  ui.scanHint.classList.toggle("hidden", !account.scanExpired);
+}
+
+function renderAccountDialog(current) {
+  ui.accountCurrent.replaceChildren();
+  ui.accountList.replaceChildren();
+  if (!current) return;
+  const face = el("div", "face");
+  face.append(el("span", "face-letter", (current.nickname || "微").slice(0, 1)));
+  face.append(accountImage(current));
+  ui.accountCurrent.append(face, el("p", "name", current.nickname || "微信用户"));
+  if (current.scanExpired) {
+    face.classList.add("expired");
+    ui.accountCurrent.append(el("p", "scan-hint-text", current.scanMessage || "微信登录已过期，请重新扫码"));
+  }
+  ui.loginAccount.textContent = current.scanExpired ? "重新扫码" : "添加账号";
+  if (page.accounts.length < 2) return;
+  page.accounts.forEach(function (account) {
+    const button = el("button", "mini-avatar" + (String(account.id) === String(current.id) ? " checked" : "") + (account.scanExpired ? " expired" : ""));
+    button.type = "button";
+    button.title = account.nickname || "微信用户";
+    button.append(el("span", "face-letter", (account.nickname || "微").slice(0, 1)));
+    button.append(accountImage(account));
+    button.addEventListener("click", function () {
+      if (String(account.id) === String(page.activeAccountId)) return;
+      page.activeAccountId = String(account.id);
+      page.pickedPatients = new Set();
+      api("/api/accounts/active", { id: page.activeAccountId }).then(function () {
+        renderAccountSwitch();
+      }).catch(function (error) {
+        alert(error.message);
+      });
+    });
+    ui.accountList.append(button);
+  });
+}
+
+function renderAccountSwitch() {
+  const current = activeAccount();
+  page.patients = current ? (current.patients || []) : [];
+  paintAccountButton(current);
+  renderAccountDialog(current);
+  renderOrderBox();
+}
+
+async function loadAccounts() {
+  const data = await api("/api/accounts");
+  page.accounts = data.accounts || [];
+  page.activeAccountId = data.activeId || (page.accounts[0] && page.accounts[0].id) || "";
+  renderAccountSwitch();
+}
+
+ui.accountAvatar.addEventListener("click", function () {
+  if (!activeAccount()) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.remove("hidden");
+});
+
+ui.scanHint.addEventListener("click", function () {
+  if (!activeAccount()) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.remove("hidden");
+});
+
+ui.accountClose.addEventListener("click", function () {
+  ui.accountMask.classList.add("hidden");
+});
+
+function periodPoints(slots) {
+  return slots.map(function (slot) {
+    return {
+      any: true,
+      workdate: slot.workdate,
+      weekinfo: slot.weekinfo || "",
+      periodcode: slot.periodcode,
+      periodname: slot.periodname || "",
+      hospitaluid: slot.hospitaluid || "",
+      hospitalname: slot.hospitalname || "",
+      deptuid: slot.deptuid || "",
+      deptname: slot.deptname || "",
+      workuid: slot.workuid || "",
+      accesstype: slot.accesstype,
+      orderparam: slot.orderparam || ""
+    };
+  });
+}
+
+function refreshIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const arc = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  arc.setAttribute("d", "M20 12a8 8 0 1 1-2.3-5.7");
+  arc.setAttribute("fill", "none");
+  arc.setAttribute("stroke", "currentColor");
+  arc.setAttribute("stroke-width", "2");
+  arc.setAttribute("stroke-linecap", "round");
+  const arrow = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  arrow.setAttribute("d", "M20 4v6h-6");
+  arrow.setAttribute("fill", "none");
+  arrow.setAttribute("stroke", "currentColor");
+  arrow.setAttribute("stroke-width", "2");
+  arrow.setAttribute("stroke-linecap", "round");
+  arrow.setAttribute("stroke-linejoin", "round");
+  svg.append(arc, arrow);
+  return svg;
+}
+
+async function refreshPatientList() {
+  const account = activeAccount();
+  if (!account || page.refreshingPatients) return;
+  page.refreshingPatients = true;
+  renderOrderBox();
+  try {
+    const data = await api("/api/accounts/patients", { id: account.id });
+    page.accounts = data.accounts || page.accounts;
+    const current = activeAccount();
+    page.patients = current ? (current.patients || []) : [];
+    const ids = new Set(page.patients.map(function (person) {
+      return String(person.userid);
+    }));
+    Array.from(page.pickedPatients).forEach(function (id) {
+      if (!ids.has(id)) page.pickedPatients.delete(id);
+    });
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    page.refreshingPatients = false;
+    renderOrderBox();
+  }
+}
+
+function renderOrderBox() {
+  const box = ui.orderBox;
+  if (!page.activeAccountId) {
+    box.classList.add("hidden");
+    box.replaceChildren();
+    return;
+  }
+  box.classList.remove("hidden");
+  box.replaceChildren();
+  const head = el("div", "patient-head");
+  head.append(el("h3", "", "就诊人"));
+  const refresh = el("button", "icon-btn" + (page.refreshingPatients ? " busy" : ""));
+  refresh.type = "button";
+  refresh.setAttribute("aria-label", "刷新就诊人");
+  refresh.disabled = page.refreshingPatients;
+  refresh.append(refreshIcon());
+  refresh.addEventListener("click", refreshPatientList);
+  head.append(refresh);
+  box.append(head);
+  if (!page.patients.length) {
+    box.append(el("p", "empty", "这个账号还没有就诊人"));
+    return;
+  }
+  const people = el("div", "patient-list");
+  page.patients.forEach(function (person) {
+    const id = String(person.userid);
+    const card = el("button", "patient-card" + (page.pickedPatients.has(id) ? " checked" : ""));
+    card.type = "button";
+    card.append(el("span", "who", person.username || "就诊人"));
+    if (person.userelation) card.append(el("span", "tag", person.userelation));
+    card.addEventListener("click", function () {
+      if (page.pickedPatients.has(id)) page.pickedPatients.delete(id);
+      else page.pickedPatients.add(id);
+      card.classList.toggle("checked", page.pickedPatients.has(id));
+    });
+    people.append(card);
+  });
+  box.append(people);
+}
+
+ui.clearAccount.addEventListener("click", function () {
+  const account = activeAccount();
+  if (!account) return;
+  const name = account.nickname || "该微信账号";
+  if (!window.confirm("清除「" + name + "」？登录信息和正在使用这个账号的监控会一起删除。")) return;
+  api("/api/accounts/remove", { id: account.id }).then(function (data) {
+    page.pickedPatients = new Set();
+    page.accounts = data.accounts || [];
+    page.activeAccountId = data.activeId || "";
+    ui.accountMask.classList.add("hidden");
+    renderAccountSwitch();
+  }).catch(function (error) {
+    alert(error.message);
+  });
+});
+
+function showScan(session) {
+  ui.loginMessage.textContent = session.message || "";
+  if (session.qrImage) {
+    ui.loginQr.src = session.qrImage;
+    ui.loginQr.classList.remove("hidden");
+  }
+  ui.loginRefresh.classList.toggle("hidden", session.status !== "error");
+  if (session.status === "done") {
+    clearTimeout(page.scanTimer);
+    ui.loginMask.classList.add("hidden");
+    loadAccounts().catch(function (error) {
+      alert(error.message);
+    });
+  }
+}
+
+async function refreshQr() {
+  clearTimeout(page.scanTimer);
+  page.scanId = "";
+  ui.loginQr.classList.add("hidden");
+  ui.loginRefresh.classList.add("hidden");
+  ui.loginMessage.textContent = "正在获取二维码…";
+  const session = await api("/api/accounts/scan", {});
+  page.scanId = session.id;
+  showScan(session);
+  pollScan();
+}
+
+async function pollScan() {
+  clearTimeout(page.scanTimer);
+  if (!page.scanId || ui.loginMask.classList.contains("hidden")) return;
+  try {
+    const session = await api("/api/accounts/scan/" + encodeURIComponent(page.scanId));
+    showScan(session);
+    if (session.status === "done" || session.status === "error") return;
+  } catch (error) {
+    ui.loginMessage.textContent = error.message;
+    ui.loginRefresh.classList.remove("hidden");
+    return;
+  }
+  page.scanTimer = setTimeout(pollScan, 1200);
+}
+
+function openLogin() {
+  ui.accountMask.classList.add("hidden");
+  ui.loginMask.classList.remove("hidden");
+  refreshQr().catch(function (error) {
+    ui.loginMessage.textContent = error.message;
+    ui.loginRefresh.classList.remove("hidden");
+  });
+}
+
+ui.loginAccount.addEventListener("click", openLogin);
+
+ui.loginClose.addEventListener("click", function () {
+  clearTimeout(page.scanTimer);
+  ui.loginMask.classList.add("hidden");
+});
+
+ui.loginRefresh.addEventListener("click", function () {
+  refreshQr().catch(function (error) {
+    ui.loginMessage.textContent = error.message;
+  });
+});
+
 document.querySelector("#token-form").addEventListener("submit", async function (event) {
   event.preventDefault();
   try {
@@ -359,9 +703,9 @@ ui.loadMore.addEventListener("click", function () {
 async function searchDoctors() {
   try {
     const result = await api("/api/doctors/search", { keyword: page.keyword, page: page.page });
-    if (page.page === 1) page.doctors = result.doctors;
-    else page.doctors = page.doctors.concat(result.doctors);
-    ui.loadMore.classList.toggle("hidden", result.doctors.length < 20);
+    const incoming = page.page === 1 ? result.doctors : page.doctors.concat(result.doctors);
+    page.doctors = mergeDoctors(incoming);
+    ui.loadMore.classList.toggle("hidden", !result.hasMore);
     renderDoctors();
   } catch (error) {
     alert(error.message);
@@ -370,6 +714,8 @@ async function searchDoctors() {
 
 async function loadSchedule(doctor) {
   page.activeId = doctor.id;
+  page.pickedPatients = new Set();
+  renderOrderBox();
   renderDoctors();
   ui.schedule.replaceChildren(el("p", "empty", "正在读取排班…"));
   try {
@@ -386,20 +732,6 @@ async function loadSchedule(doctor) {
   }
 }
 
-ui.selectAll.addEventListener("click", function () {
-  const cells = allCells();
-  const allOn = cells.length > 0 && cells.every(function (cell) {
-    return page.selected.has(slotIdentity(cell));
-  });
-  if (allOn) page.selected = new Set();
-  else {
-    page.selected = new Set(cells.map(function (cell) {
-      return slotIdentity(cell);
-    }));
-  }
-  renderSchedule();
-});
-
 ui.start.addEventListener("click", async function () {
   if (!page.doctor) return;
   const seen = new Set();
@@ -410,11 +742,24 @@ ui.start.addEventListener("click", async function () {
     return true;
   });
   try {
-    await api("/api/monitors", {
+    const payload = {
       doctor: page.doctor,
       slots: selected,
       intervalSeconds: Number(ui.interval.value) || 1
-    });
+    };
+    if (page.activeAccountId) {
+      const patients = page.patients.filter(function (person) {
+        return page.pickedPatients.has(String(person.userid));
+      });
+      if (!patients.length) throw new Error("请选择就诊人");
+      const points = periodPoints(selected);
+      payload.orders = {
+        accountId: page.activeAccountId,
+        patients: patients,
+        points: points
+      };
+    }
+    await api("/api/monitors", payload);
     if (mobileQuery.matches) setStep(3);
   } catch (error) {
     alert(error.message);
@@ -507,7 +852,17 @@ function listen() {
     page.hits = data.hits || [];
     renderChannels();
   });
+  source.addEventListener("accounts", function (event) {
+    const data = JSON.parse(event.data);
+    page.accounts = data.accounts || [];
+    if (data.activeId) page.activeAccountId = data.activeId;
+    renderAccountSwitch();
+  });
 }
+
+loadAccounts().catch(function (error) {
+  ui.loginAccount.textContent = error.message;
+});
 
 api("/api/state").then(function (data) {
   applyState(data);

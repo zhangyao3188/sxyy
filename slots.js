@@ -32,7 +32,9 @@ function flattenWorks(decoded) {
             deptuid: work.deptuid || doc.deptuid || "",
             deptname: work.deptname || doc.deptname || "",
             doctoruid: work.doctoruid || doc.id || "",
-            orderprice: work.orderprice
+            orderprice: work.orderprice,
+            accesstype: work.accesstype,
+            orderparam: work.orderparam || ""
           });
         });
       });
@@ -79,7 +81,10 @@ function workCell(work, day, period, fallback) {
     hospitalname: (work && work.hospitalname) || fallback.hospitalname || "",
     deptuid: (work && work.deptuid) || fallback.deptuid || "",
     deptname: (work && work.deptname) || fallback.deptname || "",
-    doctoruid: (work && work.doctoruid) || fallback.doctoruid || ""
+    doctoruid: (work && work.doctoruid) || fallback.doctoruid || "",
+    workuid: work ? (work.id || work.workuid || "") : "",
+    accesstype: work ? work.accesstype : "",
+    orderparam: work ? (work.orderparam || "") : ""
   };
 }
 

@@ -157,6 +157,125 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 .watch { margin: 6px 0 0; padding-left: 16px; }
 .hidden { display: none; }
 
+.account-box { display: flex; align-items: center; margin-left: auto; }
+button.account-avatar,
+button.mini-avatar,
+.face {
+  position: relative;
+  padding: 0;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 1px solid #d0d5dd;
+  background: #e8eef6;
+  color: #1d4f91;
+  display: grid;
+  place-items: center;
+  font-weight: 650;
+  line-height: 1;
+}
+button.account-avatar { width: 36px; height: 36px; }
+button.account-avatar.expired,
+button.mini-avatar.expired,
+.face.expired { outline: 2px solid #b42318; outline-offset: 2px; }
+button.scan-hint {
+  border: 0;
+  background: transparent;
+  color: #b42318;
+  padding: 0 0 0 6px;
+  font-weight: 650;
+}
+button.scan-hint.hidden { display: none; }
+.scan-hint-text { margin: 0; color: #b42318; text-align: center; }
+button.mini-avatar { width: 40px; height: 40px; }
+button.mini-avatar.checked { outline: 2px solid #1d4f91; outline-offset: 2px; }
+.face { width: 72px; height: 72px; font-size: 28px; }
+.face-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
+.account-current { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 0 4px; }
+.account-current .name { margin: 0; font-weight: 650; }
+.account-list { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; min-height: 8px; }
+.account-actions { display: flex; justify-content: center; gap: 8px; margin-top: 14px; }
+.dialog-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.35);
+  padding: 12px;
+}
+.dialog-mask.hidden { display: none; }
+.dialog { width: min(360px, 100%); background: #fff; border-radius: 6px; padding: 12px; }
+.qr { display: block; width: 220px; height: 220px; margin: 8px auto; object-fit: contain; background: #fff; }
+.qr.hidden { display: none; }
+.order-box { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.order-box.hidden { display: none; }
+.patient-head { display: flex; align-items: center; gap: 6px; }
+.patient-head h3 { margin: 0; font-size: 13px; }
+button.icon-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #d0d5dd;
+  background: #fff;
+  color: #1d4f91;
+  display: grid;
+  place-items: center;
+}
+button.icon-btn svg { width: 14px; height: 14px; }
+button.icon-btn.busy svg { animation: spin 0.8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.patient-list { display: flex; flex-wrap: wrap; gap: 8px; }
+button.patient-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 112px;
+  padding: 10px 12px;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+  background: #fff;
+  color: #222;
+  text-align: left;
+  white-space: normal;
+}
+button.patient-card .who { font-weight: 650; }
+button.patient-card .tag {
+  font-size: 12px;
+  line-height: 18px;
+  color: #667085;
+  background: #f2f4f7;
+  border-radius: 99px;
+  padding: 0 6px;
+}
+button.patient-card.checked {
+  border-color: #1d4f91;
+  background: #f4f7fb;
+  box-shadow: inset 0 0 0 1px #1d4f91;
+}
+button.patient-card.checked .tag { color: #1d4f91; background: #e4edf8; }
+.checks { display: flex; flex-wrap: wrap; gap: 6px; }
+.checks label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border: 1px solid #e5e7eb;
+  border-radius: 4px;
+  padding: 4px 6px;
+  background: #fff;
+}
+.checks label.off { color: #98a2b3; }
+.time-tools { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.time-add { display: flex; gap: 6px; align-items: center; }
+.time-add input { width: 88px; }
+.order-lines { margin: 6px 0 0; padding-left: 16px; color: #344054; }
+.admin-page { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+.admin-page .channel { margin-bottom: 0; }
+#records { display: flex; flex-direction: column; gap: 8px; }
+#records.hidden { display: none; }
+
 .steps { display: none; }
 
 @media (max-width: 980px) {
@@ -166,7 +285,8 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
     height: 100%;
     overflow: hidden;
   }
-  .topbar { align-items: stretch; flex-direction: column; flex-shrink: 0; }
+  .topbar { flex-direction: row; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
+  .account-box { margin-left: auto; }
   .token-form { width: 100%; justify-content: stretch; }
   .token-form input { flex: 1; width: auto; }
   .steps {
@@ -219,4 +339,31 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
   .panel-head { flex-wrap: wrap; gap: 8px; }
   .doctor-list, .schedule, .channels { max-height: none; flex: 1; }
   .search-form, .interval { flex-wrap: wrap; }
+  body[data-step="2"] .panel-schedule { overflow: auto; }
+  .schedule { flex: 0 1 auto; overflow: visible; gap: 6px; }
+  .order-box { margin-top: 4px; gap: 6px; }
+  body[data-step="2"] .panel-schedule { padding-bottom: 64px; }
+  body[data-step="2"] .schedule-actions {
+    position: fixed;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 4;
+    margin: 0;
+    padding: 8px 12px calc(8px + env(safe-area-inset-bottom));
+    background: #fff;
+    border-top: 1px solid #e5e7eb;
+  }
+  body[data-step="2"] .schedule-actions button { flex: 1; }
+  .patient-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+  }
+  button.patient-card {
+    min-width: 0;
+    width: 100%;
+    padding: 8px 6px;
+    gap: 4px;
+  }
 }

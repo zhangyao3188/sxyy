@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>下单记录</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>下单记录</h1>
+    <a href="/">返回监控</a>
+  </header>
+  <main class="admin-page">
+    <form id="login-form" class="search-form">
+      <input id="password" type="password" autocomplete="current-password" placeholder="口令">
+      <button type="submit">进入</button>
+      <span id="login-message" class="empty"></span>
+    </form>
+    <div id="records" class="hidden"></div>
+  </main>
+  <script>
+    const form = document.querySelector("#login-form");
+    const message = document.querySelector("#login-message");
+    const records = document.querySelector("#records");
+
+    function line(text) {
+      const node = document.createElement("div");
+      node.textContent = text;
+      return node;
+    }
+
+    async function loadRecords() {
+      const response = await fetch("/api/admin/records");
+      const data = await response.json().catch(function () { return {}; });
+      if (response.status === 401) return;
+      if (!response.ok) throw new Error(data.message || "读取失败");
+      form.classList.add("hidden");
+      records.classList.remove("hidden");
+      records.replaceChildren();
+      if (!data.records || !data.records.length) {
+        records.append(line("还没有下单记录"));
+        return;
+      }
+      data.records.forEach(function (item) {
+        const card = document.createElement("article");
+        card.className = "channel";
+        const title = [item.at, item.accountName, item.patientName, item.doctorName].filter(Boolean).join(" · ");
+        const place = [item.hospitalname, item.deptname, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" ");
+        card.append(line(title));
+        card.append(line(place));
+        (item.attempts || []).forEach(function (attempt) {
+          card.append(line(attempt));
+        });
+        card.append(line(item.success ? "锁号成功" : "未锁上"));
+        records.append(card);
+      });
+    }
+
+    form.addEventListener("submit", async function (event) {
+      event.preventDefault();
+      message.textContent = "";
+      try {
+        const response = await fetch("/api/admin/login", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ password: document.querySelector("#password").value })
+        });
+        const data = await response.json().catch(function () { return {}; });
+        if (!response.ok) throw new Error(data.message || "登录失败");
+        await loadRecords();
+      } catch (error) {
+        message.textContent = error.message;
+      }
+    });
+
+    loadRecords().catch(function () {});
+  </script>
+</body>
+</html>

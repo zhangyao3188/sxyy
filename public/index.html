@@ -15,7 +15,38 @@
       <button type="submit">保存</button>
       <span id="token-state">未填写</span>
     </form>
+    <div class="account-box">
+      <button id="account-avatar" class="account-avatar" type="button" aria-label="微信账号">
+        <span class="face-letter">登</span>
+      </button>
+      <button id="scan-hint" class="scan-hint hidden" type="button">请重新扫码</button>
+    </div>
   </header>
+  <div id="account-mask" class="dialog-mask hidden">
+    <div class="dialog" role="dialog" aria-labelledby="account-title">
+      <div class="panel-head">
+        <h2 id="account-title">微信账号</h2>
+        <button id="account-close" class="text-btn" type="button">关闭</button>
+      </div>
+      <div id="account-current" class="account-current"></div>
+      <div id="account-list" class="account-list"></div>
+      <div class="account-actions">
+        <button id="login-account" type="button">添加账号</button>
+        <button id="clear-account" class="danger" type="button">清除当前账号</button>
+      </div>
+    </div>
+  </div>
+  <div id="login-mask" class="dialog-mask hidden">
+    <div class="dialog" role="dialog" aria-labelledby="login-title">
+      <div class="panel-head">
+        <h2 id="login-title">登录下单账号</h2>
+        <button id="login-close" class="text-btn" type="button">关闭</button>
+      </div>
+      <p id="login-message" class="empty">正在获取二维码…</p>
+      <img id="login-qr" class="qr hidden" alt="登录二维码">
+      <button id="login-refresh" class="text-btn hidden" type="button">刷新二维码</button>
+    </div>
+  </div>
 
   <nav class="steps" aria-label="步骤">
     <button class="step active" type="button" data-step="1"><i>1</i>医生</button>
@@ -48,8 +79,8 @@
       <div id="schedule" class="schedule">
         <p class="empty">选择一位医生</p>
       </div>
+      <div id="order-box" class="order-box hidden"></div>
       <div class="schedule-actions">
-        <button id="select-all" class="text-btn" type="button" disabled>全选</button>
         <button id="start-monitor" type="button" disabled>开始监控</button>
       </div>
     </section>
