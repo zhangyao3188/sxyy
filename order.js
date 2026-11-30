@@ -686,7 +686,15 @@ function appendRecord(record) {
 }
 
 function isStockError(message) {
-  return /约满|已满|无号|没号|没有号|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
+  return /约满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
+}
+
+function isCaptchaSignal(message, data) {
+  const payload = data && !Array.isArray(data) ? data : null;
+  const nested = payload && payload.result && !Array.isArray(payload.result) ? payload.result : null;
+  if (payload && (payload.imgCode === true || payload.imgCode === 1 || String(payload.imgCode) === "true")) return true;
+  if (nested && (nested.imgCode === true || nested.imgCode === 1 || String(nested.imgCode) === "true")) return true;
+  return /验证码|图形码|imgcode/i.test(String(message || ""));
 }
 
 function lockStop(orders) {
@@ -722,13 +730,17 @@ async function ensureOnce(account, person, point, signal) {
     commonpeoplename: person.patientName
   };
   if (String(point.accesstype) === "2" && point.orderparam) body.orderparam = point.orderparam;
+  delete body.code;
   const record = await callApi("patient", "order/ensure", body, signal, { ticket: account.ticket });
   const data = payloadOf(record) || {};
   const info = data.orderinfo || data;
-  if (!info || !(info.orderid || info.orderno || data.orderinfo)) {
-    throw new Error((data && data.msg) || "锁号没有返回订单");
+  if (info && (info.orderid || info.orderno || data.orderinfo)) {
+    return (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
   }
-  return info.orderno || info.orderid || "已锁号";
+  const error = new Error((data && data.msg) || "锁号没有返回订单");
+  error.captcha = isCaptchaSignal(error.message, data);
+  error.payload = data;
+  throw error;
 }
 
 async function lockPerson(channel, person, point, signal) {
@@ -766,8 +778,13 @@ async function lockPerson(channel, person, point, signal) {
         return attempts;
       }
       const message = error.message || "锁号失败";
-      attempts.push({ ok: false, message: message, at: new Date().toISOString() });
-      if (!isStockError(message)) {
+      const captcha = Boolean(error.captcha) || isCaptchaSignal(message, error.payload || payloadOf(error.record));
+      attempts.push({
+        ok: false,
+        message: captcha ? "出现验证码，继续不传验证码下单 " + message : message,
+        at: new Date().toISOString()
+      });
+      if (!captcha && !isStockError(message)) {
         person.locked = false;
         person.blocked = true;
         person.blockReason = message;

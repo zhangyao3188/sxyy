@@ -12,7 +12,8 @@ order.configure(function () {
 const PORT = Number(process.env.PORT) || 3780;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const LOG_DIR = path.join(__dirname, "logs");
-const ORDER_LOG_DIR = path.join(LOG_DIR, "order-log");
+const ORDER_LOG_DIR = path.join(__dirname, "order-logs");
+const ERROR_LOG_DIR = path.join(__dirname, "error-logs");
 const DATA_DIR = path.join(__dirname, "data");
 const CHANNEL_FILE = path.join(DATA_DIR, "channels.json");
 
@@ -124,13 +125,14 @@ function writeApiError(meta, service, apiPath, data, error) {
   const record = error.record || {};
   const time = nowText();
   const doctorName = (meta && (meta.doctorName || meta.title)) || "未知";
-  writeLog("error-log-" + time.slice(0, 10) + ".log", [
+  fs.mkdirSync(ERROR_LOG_DIR, { recursive: true });
+  fs.appendFile(path.join(ERROR_LOG_DIR, time.slice(0, 10) + ".log"), [
     time + "-医生【" + doctorName + "】" + (error.message || "请求失败"),
     "接口：" + service + "/" + apiPath,
     "入参：" + logJson(record.request != null ? record.request : data),
     "出参：" + logJson(record.response),
     ""
-  ]);
+  ].join("\n") + "\n", function () {});
 }
 
 function publicChannel(channel) {
