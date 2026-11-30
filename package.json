@@ -1,0 +1,7 @@
+{
+  "name": "slot-monitor",
+  "private": true,
+  "scripts": {
+    "start": "node index.js"
+  }
+}

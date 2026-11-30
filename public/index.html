@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>医生号源监控</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1>医生号源监控</h1>
+    <form id="token-form" class="token-form hidden">
+      <label for="push-token">推送token</label>
+      <input id="push-token" name="token" type="password" autocomplete="off" placeholder="pushplus 用户 token">
+      <button type="submit">保存</button>
+      <span id="token-state">未填写</span>
+    </form>
+  </header>
+
+  <nav class="steps" aria-label="步骤">
+    <button class="step active" type="button" data-step="1"><i>1</i>医生</button>
+    <span class="step-line"></span>
+    <button class="step" type="button" data-step="2"><i>2</i>排班</button>
+    <span class="step-line"></span>
+    <button class="step" type="button" data-step="3"><i>3</i>监控</button>
+  </nav>
+
+  <main class="layout">
+    <section class="panel panel-doctor">
+      <div class="panel-head"><h2>医生</h2></div>
+      <form id="search-form" class="search-form">
+        <input id="keyword" name="keyword" placeholder="姓名" autocomplete="off">
+        <button type="submit">查询</button>
+      </form>
+      <div id="doctor-list" class="doctor-list"></div>
+      <button id="load-more" class="text-btn hidden" type="button">更多</button>
+    </section>
+
+    <section class="panel panel-schedule">
+      <div class="panel-head">
+        <h2>排班</h2>
+        <div class="interval">
+          <label for="interval">间隔</label>
+          <input id="interval" type="number" min="1" step="1" value="1">
+          <span>秒</span>
+        </div>
+      </div>
+      <div id="schedule" class="schedule">
+        <p class="empty">选择一位医生</p>
+      </div>
+      <div class="schedule-actions">
+        <button id="select-all" class="text-btn" type="button" disabled>全选</button>
+        <button id="start-monitor" type="button" disabled>开始监控</button>
+      </div>
+    </section>
+
+    <section class="panel panel-monitor">
+      <div class="panel-head"><h2>监控</h2></div>
+      <div id="channels" class="channels"></div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
