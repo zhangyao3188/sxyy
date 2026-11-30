@@ -7,6 +7,11 @@ const ui = {
   schedule: document.querySelector("#schedule"),
   start: document.querySelector("#start-monitor"),
   interval: document.querySelector("#interval"),
+  intervalMask: document.querySelector("#interval-mask"),
+  intervalDoctor: document.querySelector("#interval-doctor"),
+  intervalForm: document.querySelector("#interval-form"),
+  queueInterval: document.querySelector("#queue-interval"),
+  intervalClose: document.querySelector("#interval-close"),
   channels: document.querySelector("#channels"),
   accountAvatar: document.querySelector("#account-avatar"),
   scanHint: document.querySelector("#scan-hint"),
@@ -274,6 +279,59 @@ function watchText(item) {
   return place + " 余" + item.availablecount;
 }
 
+function samePeriodRow(point, row) {
+  if (String(point.workdate || "") !== String(row.workdate || "")) return false;
+  if (String(point.periodname || "") !== String(row.periodname || "")) return false;
+  if (point.hospitalname && row.hospitalname && point.hospitalname !== row.hospitalname) return false;
+  if (point.deptname && row.deptname && point.deptname !== row.deptname) return false;
+  return true;
+}
+
+function personSlotLines(item, rows) {
+  const seen = new Set();
+  const lines = [];
+  (item.points || []).forEach(function (point) {
+    const key = [point.hospitalname || "", point.deptname || "", point.workdate || "", point.periodname || ""].join("|");
+    if (seen.has(key)) return;
+    seen.add(key);
+    const row = (rows || []).find(function (candidate) {
+      return samePeriodRow(point, candidate);
+    });
+    lines.push(row ? watchText(row) : [point.hospitalname, point.deptname, point.workdate, point.periodname].filter(Boolean).join(" "));
+  });
+  return lines;
+}
+
+function watchingCount(channel) {
+  return (channel.orders || []).filter(function (item) {
+    return !item.locked && !item.blocked;
+  }).length;
+}
+
+function paintDoctorName(header, channel) {
+  const name = header.querySelector(".name");
+  if (!name) return;
+  name.replaceChildren(document.createTextNode(channel.doctor.doctorname || ""));
+  if (channel.orders && channel.orders.length) {
+    name.append(el("span", "watch-count", watchingCount(channel) + "位就诊人"));
+  }
+}
+
+function gearIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "2");
+  path.setAttribute("stroke-linecap", "round");
+  path.setAttribute("stroke-linejoin", "round");
+  path.setAttribute("d", "M12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1A1.7 1.7 0 0 0 9 19.4a1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8A1.7 1.7 0 0 0 3.1 14H3a2 2 0 1 1 0-4h.1A1.7 1.7 0 0 0 4.6 9a1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1A1.7 1.7 0 0 0 9 4.6 1.7 1.7 0 0 0 10 3.1V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8 1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z");
+  svg.append(path);
+  return svg;
+}
+
 function statusLabel(status) {
   if (status === "running") return "监控中";
   if (status === "hit") return "监控成功，已停止";
@@ -290,10 +348,21 @@ function fillChannel(card, channel) {
     const meta = el("div");
     meta.append(el("div", "name", channel.doctor.doctorname));
     who.append(meta);
+    const tools = el("div", "channel-tools");
+    const settings = el("button", "icon-btn");
+    settings.type = "button";
+    settings.setAttribute("data-settings", channel.id);
+    settings.setAttribute("aria-label", "设置请求间隔");
+    settings.append(gearIcon());
+    tools.append(settings);
+    tools.append(el("span", "status"));
     header.append(who);
-    header.append(el("span", "status"));
+    header.append(tools);
     card.append(header);
   }
+  const settingsButton = header.querySelector("[data-settings]");
+  if (settingsButton) settingsButton.setAttribute("data-settings", channel.id);
+  paintDoctorName(header, channel);
   const status = header.querySelector(".status");
   status.className = "status " + channel.status;
   status.textContent = statusLabel(channel.status);
@@ -309,7 +378,17 @@ function fillChannel(card, channel) {
   }
   let list = card.querySelector(".watch");
   const rows = channel.status === "hit" ? (channel.hit || []) : (channel.watch || []);
-  if (rows.length) {
+  const ordersHaveSlots = (channel.orders || []).some(function (item) {
+    return item.points && item.points.length;
+  });
+  const sharedRows = ordersHaveSlots ? rows.filter(function (row) {
+    return !(channel.orders || []).some(function (item) {
+      return (item.points || []).some(function (point) {
+        return samePeriodRow(point, row);
+      });
+    });
+  }) : rows;
+  if (sharedRows.length) {
     if (!list) {
       list = el("ul", "watch");
       const stop = card.querySelector("[data-stop]");
@@ -317,7 +396,7 @@ function fillChannel(card, channel) {
       else card.append(list);
     }
     list.replaceChildren();
-    rows.forEach(function (item) {
+    sharedRows.forEach(function (item) {
       list.append(el("li", "", watchText(item)));
     });
   } else if (list) {
@@ -327,13 +406,27 @@ function fillChannel(card, channel) {
   if (channel.orders && channel.orders.length) {
     if (!orders) {
       orders = el("ul", "order-lines");
-      card.append(orders);
+      const stop = card.querySelector("[data-stop]");
+      if (stop) card.insertBefore(orders, stop);
+      else card.append(orders);
     }
     orders.replaceChildren();
     channel.orders.forEach(function (item) {
       const stateText = item.locked ? "已锁号" : item.blocked ? "已停止监控" : "有号后随机锁号";
-      orders.append(el("li", "", ["就诊人：" + (item.patientName || ""), stateText].filter(Boolean).join(" ")));
-      if (item.blocked && item.blockReason) orders.append(el("li", "", item.blockReason));
+      const person = el("li", "order-person");
+      if (item.accountName) person.append(el("span", "", "微信：" + item.accountName));
+      person.append(el("span", "", "就诊人：" + (item.patientName || "")));
+      person.append(el("span", "", stateText));
+      if (item.blocked && item.blockReason) person.append(el("span", "", item.blockReason));
+      const lines = personSlotLines(item, rows);
+      if (lines.length) {
+        const slots = el("ul", "order-slots");
+        lines.forEach(function (line) {
+          slots.append(el("li", "", line));
+        });
+        person.append(slots);
+      }
+      orders.append(person);
     });
   } else if (orders) {
     orders.remove();
@@ -766,7 +859,49 @@ ui.start.addEventListener("click", async function () {
   }
 });
 
+let editingChannelId = "";
+
+function openIntervalDialog(channel) {
+  editingChannelId = channel.id;
+  ui.intervalDoctor.textContent = (channel.doctor && channel.doctor.doctorname) || "";
+  ui.queueInterval.value = String(Math.max(1, Math.round((Number(channel.intervalMs) || 1000) / 1000)));
+  ui.intervalMask.classList.remove("hidden");
+  ui.queueInterval.focus();
+}
+
+ui.intervalClose.addEventListener("click", function () {
+  ui.intervalMask.classList.add("hidden");
+});
+
+ui.intervalForm.addEventListener("submit", function (event) {
+  event.preventDefault();
+  const seconds = Number(ui.queueInterval.value);
+  if (!editingChannelId || !Number.isFinite(seconds) || seconds < 1) {
+    alert("间隔至少 1 秒");
+    return;
+  }
+  const id = editingChannelId;
+  const channel = page.channels.find(function (item) {
+    return item.id === id;
+  });
+  if (channel) channel.intervalMs = Math.round(seconds) * 1000;
+  api("/api/monitors/" + encodeURIComponent(id) + "/interval", { intervalSeconds: seconds }).then(function () {
+    ui.intervalMask.classList.add("hidden");
+  }).catch(function (error) {
+    alert(error.message);
+  });
+});
+
 ui.channels.addEventListener("pointerdown", function (event) {
+  const settings = event.target.closest("[data-settings]");
+  if (settings) {
+    const id = settings.getAttribute("data-settings");
+    const channel = page.channels.find(function (item) {
+      return item.id === id;
+    });
+    if (channel) openIntervalDialog(channel);
+    return;
+  }
   const stop = event.target.closest("[data-stop]");
   const start = event.target.closest("[data-start]");
   const remove = event.target.closest("[data-delete]");

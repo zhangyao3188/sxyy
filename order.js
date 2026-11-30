@@ -654,10 +654,33 @@ function dayText(value) {
 
 function samePeriod(point, work) {
   if (dayText(point.workdate) !== dayText(work.workdate)) return false;
+  if (point.hospitaluid && work.hospitaluid && String(point.hospitaluid) !== String(work.hospitaluid)) return false;
+  if (point.deptuid && work.deptuid && String(point.deptuid) !== String(work.deptuid)) return false;
   if (point.periodcode != null && point.periodcode !== "" && work.periodcode != null && work.periodcode !== "") {
     return String(point.periodcode) === String(work.periodcode);
   }
   return String(point.periodname || "") === String(work.periodname || "");
+}
+
+function shuffle(list) {
+  const copy = list.slice();
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    const swap = copy[i];
+    copy[i] = copy[j];
+    copy[j] = swap;
+  }
+  return copy;
+}
+
+function workKey(work) {
+  return [
+    dayText(work.workdate),
+    work.periodcode != null ? work.periodcode : "",
+    work.periodname || "",
+    work.hospitaluid || "",
+    work.deptuid || ""
+  ].join("|");
 }
 
 async function treatType(ticket) {
@@ -808,8 +831,13 @@ async function lockOpened(channel, opened, helpers) {
     const account = findAccount(person.accountId);
     return Boolean(account && account.scanExpired);
   });
+  const ticketPerson = orders.find(function (person) {
+    if (person.locked || person.blocked) return false;
+    const account = findAccount(person.accountId);
+    return account && !account.scanExpired;
+  }) || orders[0];
   try {
-    available = await withTicket(orders[0].accountId, async function (account) {
+    available = await withTicket(ticketPerson.accountId, async function (account) {
     const found = [];
     for (let i = 0; i < opened.length; i++) {
       const work = opened[i];
@@ -834,10 +862,57 @@ async function lockOpened(channel, opened, helpers) {
       return samePeriod(point, work);
     });
   }
-  function pickRandom(list) {
-    return list[Math.floor(Math.random() * list.length)];
+  function seatCount(work) {
+    const key = workKey(work);
+    const free = bookable.filter(function (entry) {
+      return workKey(entry.work) === key;
+    });
+    const listed = available.some(function (entry) {
+      return workKey(entry.work) === key;
+    });
+    const count = Number(work.availablecount);
+    const stock = Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+    if (listed) return Math.min(stock || free.length, free.length);
+    return stock;
   }
-  const openPoints = [];
+  function pointFor(person, work, resource) {
+    const selected = (person.points || []).find(function (point) {
+      return samePeriod(point, work);
+    }) || {};
+    const base = {
+      hospitaluid: work.hospitaluid || selected.hospitaluid,
+      hospitalname: selected.hospitalname || work.hospitalname || "",
+      deptname: selected.deptname || work.deptname || "",
+      workdate: work.workdate || selected.workdate || "",
+      periodname: work.periodname || selected.periodname || "",
+      weekinfo: work.weekinfo || selected.weekinfo || "",
+      accesstype: work.accesstype != null ? work.accesstype : selected.accesstype,
+      orderparam: work.orderparam || selected.orderparam || "",
+      patientId: person.patientId
+    };
+    if (!resource) {
+      return Object.assign({}, selected, base, {
+        id: 0,
+        periodOnly: true,
+        starttime: "该时段",
+        workuid: work.workId,
+        workid: work.workId
+      });
+    }
+    const item = resource.item;
+    return Object.assign({}, selected, base, {
+      id: item.id,
+      any: false,
+      periodOnly: false,
+      starttime: item.starttime,
+      seqcode: item.seqcode || "",
+      workuid: item.workuid || work.workId,
+      workid: item.workuid || item.workid || work.workId,
+      accesstype: item.accesstype != null ? item.accesstype : base.accesstype,
+      orderparam: item.orderparam || base.orderparam
+    });
+  }
+  const racers = [];
   orders.forEach(function (person) {
     if (person.locked || person.blocked) return;
     const account = findAccount(person.accountId);
@@ -845,60 +920,15 @@ async function lockOpened(channel, opened, helpers) {
       rescan = true;
       return;
     }
-    const choices = bookable.filter(function (entry) {
-      return wantsPeriod(person, entry.work);
+    const periods = opened.filter(function (work) {
+      return wantsPeriod(person, work);
+    }).slice().sort(function (a, b) {
+      const diff = Number(b.availablecount || 0) - Number(a.availablecount || 0);
+      if (diff) return diff;
+      return workKey(a).localeCompare(workKey(b));
     });
-    const selected = (person.points || []).find(function (point) {
-      return opened.some(function (work) {
-        return samePeriod(point, work);
-      });
-    });
-    if (!selected) return;
-    if (choices.length) {
-      const entry = pickRandom(choices);
-      const work = entry.work;
-      const item = entry.item;
-      openPoints.push(Object.assign({}, selected, {
-        id: item.id,
-        any: false,
-        periodOnly: false,
-        starttime: item.starttime,
-        seqcode: item.seqcode || "",
-        workuid: item.workuid || work.workId,
-        workid: item.workuid || item.workid || work.workId,
-        hospitaluid: work.hospitaluid || selected.hospitaluid,
-        hospitalname: selected.hospitalname || work.hospitalname || "",
-        deptname: selected.deptname || work.deptname || "",
-        accesstype: item.accesstype != null ? item.accesstype : (work.accesstype != null ? work.accesstype : selected.accesstype),
-        orderparam: item.orderparam || work.orderparam || selected.orderparam || "",
-        patientId: person.patientId
-      }));
-      return;
-    }
-    const work = opened.find(function (item) {
-      return wantsPeriod(person, item) && !available.some(function (entry) {
-        return String(entry.work.workId) === String(item.workId);
-      });
-    });
-    if (!work) return;
-    openPoints.push(Object.assign({}, selected, {
-      id: 0,
-      periodOnly: true,
-      starttime: "该时段",
-      workuid: work.workId,
-      workid: work.workId,
-      hospitaluid: work.hospitaluid || selected.hospitaluid,
-      hospitalname: work.hospitalname || selected.hospitalname || "",
-      deptname: work.deptname || selected.deptname || "",
-      accesstype: work.accesstype != null ? work.accesstype : selected.accesstype,
-      orderparam: work.orderparam || selected.orderparam || "",
-      patientId: person.patientId
-    }));
-  });
-  const ready = orders.filter(function (person) {
-    return !person.locked && !person.blocked && openPoints.some(function (point) {
-      return String(point.patientId) === String(person.patientId);
-    });
+    if (!periods.length) return;
+    racers.push({ person: person, periods: periods, cursor: 0, attempts: [], lastPoint: null });
   });
   const openKey = opened.map(function (work) {
     return dayText(work.workdate) + "|" + String(work.periodname || "");
@@ -906,53 +936,103 @@ async function lockOpened(channel, opened, helpers) {
   if (openKey && openKey !== channel.orderAnnounced) {
     channel.orderAnnounced = openKey;
     try {
-      const notice = openPoints.length ? openPoints : opened.map(function (work) {
-        return {
-          hospitalname: work.hospitalname,
-          deptname: work.deptname,
-          workdate: work.workdate,
-          weekinfo: work.weekinfo,
-          periodname: work.periodname,
-          starttime: ""
-        };
+      const notice = opened.filter(function (work) {
+        return racers.some(function (racer) {
+          return racer.periods.some(function (item) {
+            return workKey(item) === workKey(work);
+          });
+        });
       });
       await helpers.pushFound(notice);
     } catch (error) {
       channel.lastError = "推送失败：" + error.message;
     }
   }
-  if (!ready.length) {
-    const idle = lockStop(orders);
-    return { handled: true, stop: idle.stop, blocked: idle.blocked, rescan: rescan };
+  let active = racers.slice();
+  let guard = racers.reduce(function (sum, racer) {
+    return sum + racer.periods.length;
+  }, 0) + 1;
+  while (active.length && channel.running && guard > 0) {
+    guard -= 1;
+    const groups = new Map();
+    active.forEach(function (racer) {
+      if (racer.cursor >= racer.periods.length || racer.person.locked || racer.person.blocked) return;
+      const work = racer.periods[racer.cursor];
+      const key = workKey(work);
+      if (!groups.has(key)) groups.set(key, { work: work, racers: [] });
+      groups.get(key).racers.push(racer);
+    });
+    if (!groups.size) break;
+    const batch = [];
+    groups.forEach(function (group) {
+      const seats = seatCount(group.work);
+      const chosen = shuffle(group.racers).slice(0, Math.max(0, seats));
+      const chosenSet = new Set(chosen);
+      const key = workKey(group.work);
+      const free = shuffle(bookable.filter(function (entry) {
+        return workKey(entry.work) === key;
+      }));
+      const listed = available.some(function (entry) {
+        return workKey(entry.work) === key;
+      });
+      chosen.forEach(function (racer, index) {
+        const resource = free[index] || null;
+        if (listed && !resource) return;
+        batch.push({ racer: racer, point: pointFor(racer.person, group.work, listed ? resource : null) });
+      });
+      group.racers.forEach(function (racer) {
+        if (!chosenSet.has(racer)) racer.cursor += 1;
+      });
+    });
+    if (!batch.length) {
+      active = active.filter(function (racer) {
+        return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
+      });
+      continue;
+    }
+    await Promise.all(batch.map(function (job) {
+      return lockPerson(channel, job.racer.person, job.point, signal).then(function (attempts) {
+        const label = [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ");
+        attempts.forEach(function (item) {
+          item.message = label + " " + (item.message || "");
+        });
+        job.racer.attempts = job.racer.attempts.concat(attempts);
+        job.racer.person.attempts = job.racer.attempts;
+        job.racer.lastPoint = job.point;
+        if (!job.racer.person.locked && !job.racer.person.blocked) job.racer.cursor += 1;
+      });
+    }));
+    active = racers.filter(function (racer) {
+      return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
+    });
   }
-  const results = await Promise.all(ready.map(function (person) {
-    const point = openPoints.find(function (item) {
-      return String(item.patientId) === String(person.patientId);
-    });
-    return lockPerson(channel, person, point, signal).then(function (attempts) {
-      person.attempts = attempts;
-      const record = {
-        id: crypto.randomBytes(8).toString("hex"),
-        at: helpers.detectedAt,
-        accountName: person.accountName,
-        patientName: person.patientName,
-        doctorName: (channel.doctor && channel.doctor.doctorname) || "",
-        hospitalname: point.hospitalname || "",
-        deptname: point.deptname || "",
-        workdate: point.workdate || "",
-        periodname: point.periodname || "",
-        starttime: point.starttime || "",
-        attempts: attempts,
-        success: Boolean(person.locked)
-      };
-      appendRecord(record);
-      return record;
-    });
-  }));
-  try {
-    await helpers.pushResult(results);
-  } catch (error) {
-    channel.lastError = "下单结果推送失败：" + error.message;
+  const results = racers.filter(function (racer) {
+    return racer.attempts.length;
+  }).map(function (racer) {
+    const point = racer.lastPoint || {};
+    const record = {
+      id: crypto.randomBytes(8).toString("hex"),
+      at: helpers.detectedAt,
+      accountName: racer.person.accountName,
+      patientName: racer.person.patientName,
+      doctorName: (channel.doctor && channel.doctor.doctorname) || "",
+      hospitalname: point.hospitalname || "",
+      deptname: point.deptname || "",
+      workdate: point.workdate || "",
+      periodname: point.periodname || "",
+      starttime: point.starttime || "",
+      attempts: racer.attempts,
+      success: Boolean(racer.person.locked)
+    };
+    appendRecord(record);
+    return record;
+  });
+  if (results.length) {
+    try {
+      await helpers.pushResult(results);
+    } catch (error) {
+      channel.lastError = "下单结果推送失败：" + error.message;
+    }
   }
   const done = lockStop(orders);
   return {
@@ -968,8 +1048,9 @@ async function lockOpened(channel, opened, helpers) {
 }
 
 function publicOrder(order) {
+  const account = findAccount(order.accountId);
   return {
-    accountName: order.accountName || "",
+    accountName: (account && account.nickname) || order.accountName || "",
     patientName: order.patientName || "",
     userelation: order.userelation || "",
     locked: Boolean(order.locked),

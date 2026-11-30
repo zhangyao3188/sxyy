@@ -412,6 +412,18 @@ function finishHit(channel, opened) {
   });
 }
 
+function setChannelInterval(channel, intervalMs) {
+  channel.intervalMs = intervalMs;
+  if (channel.running) {
+    if (channel.timer) clearInterval(channel.timer);
+    channel.timer = setInterval(function () {
+      pollChannel(channel);
+    }, channel.intervalMs);
+  }
+  persistChannelsNow();
+  broadcastChannels();
+}
+
 function resumeChannel(channel) {
   if (!channel || channel.running) return channel;
   channel.status = "running";
@@ -450,8 +462,8 @@ function removeChannel(channel) {
 
 function doctorKey(channel) {
   const doctor = (channel && channel.doctor) || {};
-  if (doctor.id != null && String(doctor.id) !== "") return "id:" + String(doctor.id);
   if (doctor.unique_code) return "code:" + String(doctor.unique_code);
+  if (doctor.id != null && String(doctor.id) !== "") return "id:" + String(doctor.id);
   return "name:" + String(doctor.doctorname || (channel && channel.id) || "");
 }
 
@@ -830,11 +842,18 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, { channel: publicChannel(channel) });
     }
 
-    const monitorMatch = url.pathname.match(/^\/api\/monitors\/([^/]+)\/(stop|start|delete)$/);
+    const monitorMatch = url.pathname.match(/^\/api\/monitors\/([^/]+)\/(stop|start|delete|interval)$/);
     if (req.method === "POST" && monitorMatch) {
       const channel = state.channels.get(decodeURIComponent(monitorMatch[1]));
       if (!channel) return sendJson(res, 404, { message: "通道不存在" });
       const action = monitorMatch[2];
+      if (action === "interval") {
+        const body = await readBody(req);
+        const seconds = Number(body && body.intervalSeconds);
+        if (!Number.isFinite(seconds) || seconds < 1) return sendJson(res, 400, { message: "间隔至少 1 秒" });
+        setChannelInterval(channel, Math.round(seconds) * 1000);
+        return sendJson(res, 200, { channel: publicChannel(channel) });
+      }
       if (action === "stop") {
         stopChannel(channel, "stopped");
         broadcastChannels();
@@ -997,7 +1016,7 @@ function restoreChannels() {
   const newest = new Map();
   state.channels.forEach(function (channel) {
     if (channel.status === "hit") return;
-    const doctorId = String((channel.doctor && channel.doctor.id) || channel.id);
+    const doctorId = doctorKey(channel);
     const prev = newest.get(doctorId);
     if (!prev || String(channel.startedAt || "") >= String(prev.startedAt || "")) newest.set(doctorId, channel);
   });
@@ -1015,7 +1034,7 @@ function restoreChannels() {
       held += 1;
       return;
     }
-    const doctorId = String((channel.doctor && channel.doctor.id) || channel.id);
+    const doctorId = doctorKey(channel);
     if (!channel.doctor.unique_code || !channel.slots.length || newest.get(doctorId) !== channel) {
       channel.status = "stopped";
       return;

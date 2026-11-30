@@ -108,7 +108,8 @@ button.doctor-card { white-space: normal; min-width: 0; max-width: 100%; overflo
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.name { font-weight: 650; }
+.name { font-weight: 650; display: flex; align-items: baseline; gap: 6px; flex-wrap: wrap; }
+.watch-count { font-size: 12px; font-weight: 500; color: #667085; }
 .rank { margin-left: 6px; color: #667085; font-weight: 400; }
 .sub, .empty, .skill { color: #667085; }
 
@@ -150,6 +151,7 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 .channel { flex-direction: column; }
 .who { display: flex; align-items: center; gap: 8px; }
 .channel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.channel-tools { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
 .status { font-size: 12px; color: #1d4f91; }
 .status.hit { color: #067647; }
 .status.error, .error-text { color: #b42318; }
@@ -205,7 +207,26 @@ button.mini-avatar.checked { outline: 2px solid #1d4f91; outline-offset: 2px; }
   padding: 12px;
 }
 .dialog-mask.hidden { display: none; }
-.dialog { width: min(360px, 100%); background: #fff; border-radius: 6px; padding: 12px; }
+.dialog { width: min(360px, 100%); background: #fff; border-radius: 10px; padding: 16px; }
+.dialog .panel-head { margin-bottom: 14px; }
+button.dialog-close {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #667085;
+  display: grid;
+  place-items: center;
+}
+button.dialog-close:hover { background: #f2f4f7; color: #222; }
+button.dialog-close svg { width: 16px; height: 16px; display: block; }
+.dialog-subject { margin: 0 0 12px; font-weight: 650; }
+.interval-form { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
+.interval-field { display: flex; align-items: center; gap: 8px; }
+.interval-field input { width: 72px; }
+.interval-form > button { align-self: flex-end; }
 .qr { display: block; width: 220px; height: 220px; margin: 8px auto; object-fit: contain; background: #fff; }
 .qr.hidden { display: none; }
 .order-box { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
@@ -271,6 +292,10 @@ button.patient-card.checked .tag { color: #1d4f91; background: #e4edf8; }
 .time-add { display: flex; gap: 6px; align-items: center; }
 .time-add input { width: 88px; }
 .order-lines { margin: 6px 0 0; padding-left: 16px; color: #344054; }
+.order-person { margin: 0 0 10px; }
+.order-person:last-child { margin-bottom: 0; }
+.order-person span { display: block; line-height: 1.45; }
+.order-slots { margin: 2px 0 0; padding-left: 16px; }
 .admin-page { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .admin-page .channel { margin-bottom: 0; }
 #records { display: flex; flex-direction: column; gap: 8px; }
