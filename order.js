@@ -702,6 +702,11 @@ function mergeTargets(lists) {
         merged.push(Object.assign({}, order, { points: (order.points || []).slice() }));
         return;
       }
+      // 已锁单成功的订单不再合并新请求，避免同一就诊人重复预约该医生时被误判为已完成
+      if (found.locked) {
+        merged.push(Object.assign({}, order, { points: (order.points || []).slice() }));
+        return;
+      }
       found.blocked = false;
       found.blockReason = "";
       const seen = new Set(found.points.map(pointKey));
@@ -779,7 +784,7 @@ function appendRecord(record) {
 }
 
 function isStockError(message) {
-  return /约满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
+  return /约满|挂满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
 }
 
 function isCaptchaSignal(message, data) {

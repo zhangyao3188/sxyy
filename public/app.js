@@ -562,12 +562,21 @@ function fillSuccess(card, channel, order) {
   }
   body.replaceChildren();
   const person = el("li", "order-person");
+  const head = el("div", "order-head");
+  const main = el("div", "order-main");
   const when = clockLabel(order.lockedAt);
-  if (when) person.append(el("span", "success-time", "成功时间：" + when));
-  if (order.accountName) person.append(el("span", "", "微信：" + order.accountName));
-  person.append(el("span", "", "就诊人：" + (order.patientName || "")));
+  if (when) main.append(el("span", "success-time", "成功时间：" + when));
+  if (order.accountName) main.append(el("span", "", "微信：" + order.accountName));
+  main.append(el("span", "", "就诊人：" + (order.patientName || "")));
   const slotText = successSlotText(order);
-  if (slotText) person.append(el("span", "", slotText));
+  if (slotText) main.append(el("span", "", slotText));
+  const drop = el("button", "order-drop", "删除");
+  drop.type = "button";
+  drop.setAttribute("data-drop-order", channel.id);
+  drop.setAttribute("data-account-id", order.accountId || "");
+  drop.setAttribute("data-patient-id", order.patientId || "");
+  head.append(main, drop);
+  person.append(head);
   body.append(person);
   const leftover = card.querySelector(".channel-actions");
   if (leftover) leftover.remove();
@@ -1095,7 +1104,19 @@ ui.start.addEventListener("click", async function () {
         points: points
       };
     }
-    await api("/api/monitors", payload);
+    const result = await api("/api/monitors", payload);
+    const newChannel = result && result.channel;
+    if (newChannel) {
+      const existing = page.channels.find(function (c) {
+        return String(c.id) === String(newChannel.id);
+      });
+      if (existing) {
+        Object.assign(existing, newChannel);
+      } else {
+        page.channels.push(newChannel);
+      }
+      renderChannels();
+    }
     page.selected = new Set();
     page.pickedPatients = new Set();
     renderSchedule();
@@ -1157,6 +1178,11 @@ function dropKey(channelId, accountId, patientId) {
 function dropPatient(channel, accountId, patientId) {
   const key = dropKey(channel.id, accountId, patientId);
   if (pendingDrop.has(key)) return;
+  const target = (channel.orders || []).find(function (item) {
+    return String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId);
+  });
+  const patientName = (target && target.patientName) || "";
+  if (!window.confirm("确定删除就诊人【" + patientName + "】的这条记录吗？删除后不可恢复。")) return;
   pendingDrop.add(key);
   channel.orders = (channel.orders || []).filter(function (item) {
     return !(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId));
@@ -1232,6 +1258,7 @@ ui.channels.addEventListener("pointerdown", function (event) {
     });
     return;
   }
+  if (!window.confirm("确定删除该医生的记录吗？删除后不可恢复。")) return;
   if (pendingDelete.has(id)) return;
   pendingDelete.add(id);
   page.channels = page.channels.filter(function (item) {

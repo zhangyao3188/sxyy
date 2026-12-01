@@ -496,6 +496,13 @@ function resumeChannel(channel) {
   channel.hit = null;
   channel.watch = [];
   channel.busy = false;
+  (channel.orders || []).forEach(function (item) {
+    if (!item.locked) {
+      item.blocked = false;
+      item.blockReason = "";
+    }
+  });
+  channel.orderAnnounced = "";
   if (channel.timer) {
     clearInterval(channel.timer);
     channel.timer = null;
@@ -621,7 +628,8 @@ function disposeChannel(channel) {
 function consolidateChannels() {
   const groups = new Map();
   state.channels.forEach(function (channel) {
-    const key = doctorKey(channel);
+    // 已成功(hit)的通道单独成组，不与活动通道合并，保留独立成功记录
+    const key = doctorKey(channel) + (channel.status === "hit" ? "\u0001hit" : "\u0001active");
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(channel);
   });
@@ -654,8 +662,9 @@ function consolidateChannels() {
 
 function startChannel(doctor, selected, intervalMs, targets) {
   const key = doctorKey({ doctor: doctor });
+  // 已成功（hit）的通道不参与复用，避免新预约被并入旧成功通道导致监控列表不可见
   const same = Array.from(state.channels.values()).filter(function (item) {
-    return doctorKey(item) === key;
+    return doctorKey(item) === key && item.status !== "hit";
   });
   const merged = mergeSlotLists(same.map(function (item) {
     return item.slots;
