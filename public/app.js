@@ -2,6 +2,7 @@ const ui = {
   pushToken: document.querySelector("#push-token"),
   tokenState: document.querySelector("#token-state"),
   keyword: document.querySelector("#keyword"),
+  searchButton: document.querySelector("#search-form button[type='submit']"),
   doctorList: document.querySelector("#doctor-list"),
   loadMore: document.querySelector("#load-more"),
   schedule: document.querySelector("#schedule"),
@@ -28,13 +29,17 @@ const ui = {
   loginClose: document.querySelector("#login-close"),
   orderBox: document.querySelector("#order-box"),
   alarmToggle: document.querySelector("#alarm-toggle"),
-  alarmLabel: document.querySelector("#alarm-label")
+  alarmLabel: document.querySelector("#alarm-label"),
+  onlineToggle: document.querySelector("#online-toggle"),
+  onlineResults: document.querySelector("#online-results")
 };
 
 const page = {
   keyword: "",
   page: 1,
   doctors: [],
+  searching: false,
+  submitting: false,
   activeId: "",
   doctor: null,
   boards: [],
@@ -47,6 +52,8 @@ const page = {
   patients: [],
   refreshingPatients: false,
   pickedPatients: new Set(),
+  onlineState: {},
+  checkingOnline: false,
   resourceGroups: [],
   pickedPoints: new Set(),
   manualTimes: {},
@@ -84,6 +91,26 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text != null) node.textContent = text;
   return node;
+}
+
+function showToast(message, type) {
+  let container = document.querySelector(".toast-container");
+  if (!container) {
+    container = el("div", "toast-container");
+    document.body.append(container);
+  }
+  const toast = el("div", "toast" + (type ? " " + type : ""), message);
+  container.append(toast);
+  requestAnimationFrame(function () {
+    toast.classList.add("show");
+  });
+  setTimeout(function () {
+    toast.classList.remove("show");
+    setTimeout(function () {
+      toast.remove();
+      if (container && !container.childElementCount) container.remove();
+    }, 300);
+  }, 2400);
 }
 
 function safeImage(url) {
@@ -203,6 +230,7 @@ function renderDoctors() {
 }
 
 function cellText(cell, board) {
+  if (cell.pendingRelease) return "未放号";
   if (cell.empty) return "";
   if (Number(cell.endtreat) === 1) return "停诊";
   if (Number(cell.availablecount) > 0) return "预约 余" + cell.availablecount;
@@ -254,7 +282,7 @@ function renderSchedule() {
       row.forEach(function (cell) {
         const td = el("td");
         const key = slotIdentity(cell);
-        const button = el("button", "cell-btn" + (page.selected.has(key) ? " checked" : ""), cellText(cell, board));
+        const button = el("button", "cell-btn" + (cell.pendingRelease ? " pending" : "") + (page.selected.has(key) ? " checked" : ""), cellText(cell, board));
         button.type = "button";
         button.addEventListener("click", function () {
           if (page.selected.has(key)) page.selected.delete(key);
@@ -689,11 +717,57 @@ function renderAccountDialog(current) {
   });
 }
 
+function renderOnlineResults() {
+  ui.onlineResults.replaceChildren();
+  ui.onlineToggle.disabled = page.checkingOnline || !page.accounts.length;
+  ui.onlineToggle.textContent = page.checkingOnline ? "验证中" : "验证在线";
+  page.accounts.forEach(function (account) {
+    const record = page.onlineState[account.id];
+    if (!record) return;
+    const row = el("div", "online-row");
+    row.append(el("span", "who", account.nickname || record.nickname || "微信用户"));
+    row.append(el("span", record.state, record.text));
+    ui.onlineResults.append(row);
+  });
+}
+
+async function checkAccountOnline() {
+  if (page.checkingOnline || !page.accounts.length) return;
+  page.checkingOnline = true;
+  page.accounts.forEach(function (account) {
+    page.onlineState[account.id] = { state: "checking", text: "验证中", nickname: account.nickname || "" };
+  });
+  renderOnlineResults();
+  try {
+    const data = await api("/api/accounts/online", {});
+    page.accounts = data.accounts || page.accounts;
+    if (data.activeId) page.activeAccountId = data.activeId;
+    const current = activeAccount();
+    page.patients = current ? (current.patients || []) : [];
+    (data.results || []).forEach(function (item) {
+      page.onlineState[item.id] = { state: item.state, text: item.message, nickname: item.nickname || "" };
+    });
+    renderAccountSwitch();
+  } catch (error) {
+    page.accounts.forEach(function (account) {
+      const record = page.onlineState[account.id];
+      if (record && record.state === "checking") {
+        page.onlineState[account.id] = { state: "failed", text: error.message || "验证失败", nickname: account.nickname || "" };
+      }
+    });
+    renderAccountSwitch();
+  } finally {
+    page.checkingOnline = false;
+    renderOnlineResults();
+  }
+}
+
 function renderAccountSwitch() {
   const current = activeAccount();
   page.patients = current ? (current.patients || []) : [];
   paintAccountButton(current);
   renderAccountDialog(current);
+  renderOnlineResults();
   renderOrderBox();
 }
 
@@ -703,6 +777,10 @@ async function loadAccounts() {
   page.activeAccountId = data.activeId || (page.accounts[0] && page.accounts[0].id) || "";
   renderAccountSwitch();
 }
+
+ui.onlineToggle.addEventListener("click", function () {
+  checkAccountOnline();
+});
 
 ui.accountAvatar.addEventListener("click", function () {
   if (!activeAccount()) {
@@ -933,7 +1011,34 @@ ui.loadMore.addEventListener("click", function () {
   searchDoctors();
 });
 
+function doctorLoadingRow(text) {
+  const row = el("div", "doctor-loading");
+  row.append(el("span", "spinner"));
+  row.append(el("span", "", text));
+  return row;
+}
+
+function removeLoadingRow() {
+  const row = ui.doctorList.querySelector(".doctor-loading");
+  if (row) row.remove();
+}
+
+function paintSearchControl() {
+  const busy = page.searching;
+  if (ui.searchButton) ui.searchButton.disabled = busy;
+  ui.loadMore.disabled = busy;
+}
+
 async function searchDoctors() {
+  if (page.searching) return;
+  page.searching = true;
+  if (page.page === 1) {
+    ui.doctorList.replaceChildren(doctorLoadingRow("正在查询医生…"));
+  } else {
+    removeLoadingRow();
+    ui.doctorList.append(doctorLoadingRow("正在加载更多…"));
+  }
+  paintSearchControl();
   try {
     const result = await api("/api/doctors/search", { keyword: page.keyword, page: page.page });
     const incoming = page.page === 1 ? result.doctors : page.doctors.concat(result.doctors);
@@ -941,7 +1046,15 @@ async function searchDoctors() {
     ui.loadMore.classList.toggle("hidden", !result.hasMore);
     renderDoctors();
   } catch (error) {
-    alert(error.message);
+    removeLoadingRow();
+    if (!page.doctors.length) {
+      ui.doctorList.replaceChildren(el("p", "empty", error.message));
+    } else {
+      alert(error.message);
+    }
+  } finally {
+    page.searching = false;
+    paintSearchControl();
   }
 }
 
@@ -966,7 +1079,7 @@ async function loadSchedule(doctor) {
 }
 
 ui.start.addEventListener("click", async function () {
-  if (!page.doctor) return;
+  if (!page.doctor || page.submitting) return;
   const seen = new Set();
   const selected = allCells().filter(function (slot) {
     const key = slotIdentity(slot);
@@ -974,6 +1087,10 @@ ui.start.addEventListener("click", async function () {
     seen.add(key);
     return true;
   });
+  page.submitting = true;
+  const originalText = ui.start.textContent;
+  ui.start.disabled = true;
+  ui.start.textContent = "提交中…";
   try {
     const payload = {
       doctor: page.doctor,
@@ -993,9 +1110,17 @@ ui.start.addEventListener("click", async function () {
       };
     }
     await api("/api/monitors", payload);
+    page.selected = new Set();
+    page.pickedPatients = new Set();
+    renderSchedule();
+    showToast("已提交监控：" + selected.length + " 个号源", "success");
     if (mobileQuery.matches) setStep(3);
   } catch (error) {
     alert(error.message);
+  } finally {
+    page.submitting = false;
+    ui.start.textContent = originalText;
+    syncActions();
   }
 });
 

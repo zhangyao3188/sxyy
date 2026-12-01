@@ -451,10 +451,80 @@ async function withTicket(id, run) {
   }
 }
 
+async function loadPeople(account) {
+  const record = await callApi("patient", "app/commonpeople/getCommonpeoplesByharsuserId", {}, null, { ticket: account.ticket });
+  return asPeople(record);
+}
+
+function storePeople(id, people) {
+  const data = accountStore();
+  const found = data.accounts.find(function (item) {
+    return String(item.id) === String(id);
+  });
+  if (!found) {
+    const error = new Error("下单账号不存在");
+    error.status = 404;
+    throw error;
+  }
+  found.patients = people;
+  found.scanExpired = false;
+  found.scanMessage = "";
+  found.updatedAt = new Date().toISOString();
+  saveAccounts(data);
+  return publicAccount(found);
+}
+
+async function checkAllOnline() {
+  const ids = accountStore().accounts.map(function (item) {
+    return String(item.id);
+  });
+  const results = [];
+  for (let i = 0; i < ids.length; i++) {
+    const before = findAccount(ids[i]);
+    if (!before) continue;
+    try {
+      const result = await checkOnline(ids[i]);
+      results.push({
+        id: ids[i],
+        nickname: (result.account && result.account.nickname) || before.nickname || "微信用户",
+        state: result.state,
+        message: result.state === "reacquired" ? "掉线已重新获取" : "在线"
+      });
+    } catch (error) {
+      results.push({
+        id: ids[i],
+        nickname: before.nickname || "微信用户",
+        state: error && error.scanExpired ? "expired" : "failed",
+        message: (error && error.message) || "验证失败"
+      });
+    }
+  }
+  return Object.assign({ results: results }, listAccounts());
+}
+
+async function checkOnline(id) {
+  const account = findAccount(id);
+  if (!account) {
+    const error = new Error("请先登录下单账号");
+    error.status = 400;
+    throw error;
+  }
+  if (account.ticket) {
+    try {
+      const people = await loadPeople(account);
+      return { state: "online", account: storePeople(account.id, people) };
+    } catch (error) {
+      if (!(error && error.auth)) throw error;
+    }
+  }
+  const refreshed = await refreshAccount(account.id);
+  const people = await loadPeople(refreshed);
+  return { state: "reacquired", account: storePeople(refreshed.id, people) };
+}
+
 async function refreshPatients(id) {
   const people = await withTicket(id, async function (account) {
-    const record = await callApi("patient", "app/commonpeople/getCommonpeoplesByharsuserId", {}, null, { ticket: account.ticket });
-    return asPeople(record);
+    return loadPeople(account);
   });
   const data = accountStore();
   const found = data.accounts.find(function (item) {
@@ -772,19 +842,29 @@ function personQueued(channel, person) {
   });
 }
 
+function stampNow() {
+  const date = new Date();
+  const pad = function (value, size) {
+    return String(value).padStart(size || 2, "0");
+  };
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds()) + "." + pad(date.getMilliseconds(), 3);
+}
+
 async function lockPerson(channel, person, point, signal) {
   const attempts = [];
   let account = await accountTicket(person.accountId);
   let refreshed = false;
   for (let i = 0; i < 2; i++) {
     if (!personQueued(channel, person) || !channel.running) return attempts;
+    let requestedAt = "";
     try {
+      requestedAt = stampNow();
       const orderNo = await ensureOnce(account, person, point, signal);
       if (!personQueued(channel, person)) {
         if (!channel.orders) channel.orders = [];
         channel.orders.push(person);
       }
-      attempts.push({ ok: true, message: "锁号成功 " + orderNo, at: new Date().toISOString() });
+      attempts.push({ ok: true, message: "锁号成功 " + orderNo, at: new Date().toISOString(), requestedAt: requestedAt });
       person.locked = true;
       person.orderNo = String(orderNo);
       person.lockedAt = new Date().toISOString();
@@ -823,7 +903,8 @@ async function lockPerson(channel, person, point, signal) {
       attempts.push({
         ok: false,
         message: captcha ? "出现验证码，继续不传验证码下单 " + message : message,
-        at: new Date().toISOString()
+        at: new Date().toISOString(),
+        requestedAt: requestedAt
       });
       if (!captcha && !isStockError(message)) {
         person.locked = false;
@@ -930,6 +1011,7 @@ async function lockOpened(channel, opened, helpers) {
       orderparam: item.orderparam || base.orderparam
     });
   }
+  let orderAt = "";
   const racers = [];
   orders.forEach(function (person) {
     if (person.locked || person.blocked) return;
@@ -951,21 +1033,6 @@ async function lockOpened(channel, opened, helpers) {
   const openKey = opened.map(function (work) {
     return dayText(work.workdate) + "|" + String(work.periodname || "");
   }).sort().join(",");
-  if (openKey && openKey !== channel.orderAnnounced) {
-    channel.orderAnnounced = openKey;
-    try {
-      const notice = opened.filter(function (work) {
-        return racers.some(function (racer) {
-          return racer.periods.some(function (item) {
-            return workKey(item) === workKey(work);
-          });
-        });
-      });
-      await helpers.pushFound(notice);
-    } catch (error) {
-      channel.lastError = "推送失败：" + error.message;
-    }
-  }
   let active = racers.slice();
   let guard = racers.reduce(function (sum, racer) {
     return sum + racer.periods.length;
@@ -1012,6 +1079,7 @@ async function lockOpened(channel, opened, helpers) {
       });
       continue;
     }
+    if (!orderAt) orderAt = stampNow();
     await Promise.all(batch.map(function (job) {
       return lockPerson(channel, job.racer.person, job.point, signal).then(function (attempts) {
         const label = [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ");
@@ -1049,18 +1117,13 @@ async function lockOpened(channel, opened, helpers) {
     appendRecord(record);
     return record;
   });
-  if (results.length) {
-    try {
-      await helpers.pushResult(results);
-    } catch (error) {
-      channel.lastError = "下单结果推送失败：" + error.message;
-    }
-  }
   const done = lockStop(orders);
   return {
     handled: true,
     stop: done.stop,
     blocked: done.blocked,
+    openKey: openKey,
+    orderAt: orderAt,
     rescan: rescan || orders.some(function (person) {
       const account = findAccount(person.accountId);
       return Boolean(account && account.scanExpired);
@@ -1170,6 +1233,8 @@ module.exports = {
   setActive: setActive,
   removeAccount: removeAccount,
   refreshPatients: refreshPatients,
+  checkOnline: checkOnline,
+  checkAllOnline: checkAllOnline,
   fetchAvatar: fetchAvatar,
   startScan: startScan,
   pollScan: pollScan,

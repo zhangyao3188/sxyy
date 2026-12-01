@@ -270,8 +270,77 @@ function logPollMilestone(channel) {
   console.log("医生【" + (channel.doctor.doctorname || "未知") + "】已监控" + channel.polls + "次");
 }
 
+function todayKey() {
+  const date = new Date();
+  const pad = function (value) {
+    return String(value).padStart(2, "0");
+  };
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function dueDate(value) {
+  const text = slots.normDate(value);
+  return Boolean(text) && text <= todayKey();
+}
+
+function dropDueSlots(channel) {
+  const removed = [];
+  const before = (channel.slots || []).length;
+  channel.slots = (channel.slots || []).filter(function (slot) {
+    return !dueDate(slot.workdate);
+  });
+  let changed = channel.slots.length !== before;
+  channel.orders = (channel.orders || []).filter(function (order) {
+    if (order.locked) return true;
+    const points = order.points || [];
+    const kept = points.filter(function (point) {
+      return !dueDate(point.workdate);
+    });
+    if (kept.length !== points.length) {
+      changed = true;
+      points.filter(function (point) {
+        return dueDate(point.workdate);
+      }).forEach(function (point) {
+        removed.push([order.patientName, point.workdate, point.periodname].filter(Boolean).join(" "));
+      });
+      order.points = kept;
+    }
+    return order.points.length > 0;
+  });
+  if (!changed) return false;
+  if (removed.length) {
+    const time = nowText();
+    writeLog(time.slice(0, 10) + ".log", [
+      time + "-医生【" + (channel.doctor.doctorname || "") + "】当天号源无法预约，已停止监控：" + removed.join("、"),
+      ""
+    ]);
+  }
+  const waiting = (channel.orders || []).some(function (item) {
+    return !item.locked && !item.blocked && (item.points || []).length;
+  });
+  if (!channel.slots.length || !waiting) {
+    const onlyLocked = (channel.orders || []).length && (channel.orders || []).every(function (item) {
+      return item.locked;
+    });
+    if (onlyLocked) {
+      channel.status = "hit";
+      channel.running = false;
+      if (channel.timer) {
+        clearInterval(channel.timer);
+        channel.timer = null;
+      }
+    } else {
+      stopChannel(channel, "stopped");
+    }
+  }
+  persistChannelsNow();
+  broadcastChannels();
+  return true;
+}
+
 async function pollChannel(channel) {
   if (!channel.running) return;
+  if (dropDueSlots(channel) && !channel.running) return;
   if (channel.busy) {
     channel.skipped += 1;
     return;
@@ -316,47 +385,42 @@ async function pollChannel(channel) {
     channel.polls += 1;
     channel.lastAt = nowText();
     channel.lastError = "";
-    writeSlotLog(channel.doctor.doctorname, true, opened, channel.polls);
+    const matched = actionableSlots(channel, opened);
+    writeSlotLog(channel.doctor.doctorname, true, matched, channel.polls);
     logPollMilestone(channel);
     if (!channel.running) return;
-    if (!opened.length) channel.orderAnnounced = "";
-    if (opened.length && channel.orders && channel.orders.length) {
+    if (!matched.length) channel.orderAnnounced = "";
+    if (matched.length && channel.orders && channel.orders.length) {
+      const detectedAt = channel.lastAt;
       try {
-        const outcome = await order.lockOpened(channel, opened, {
-          detectedAt: channel.lastAt.slice(0, 19),
-          pushFound: function (points) {
-            return pushSlot(channel.doctor, points.map(function (point) {
-              return {
-                hospitalname: point.hospitalname,
-                deptname: point.deptname,
-                workdate: point.workdate,
-                weekinfo: point.weekinfo,
-                periodname: [point.periodname, point.starttime].filter(Boolean).join(" "),
-                availablecount: null
-              };
-            }), channel.lastAt.slice(0, 19), "监控成功");
-          },
-          pushResult: function (results) {
-            return pushOrderResult(channel.doctor, results);
-          }
+        const outcome = await order.lockOpened(channel, matched, {
+          detectedAt: detectedAt
         });
         if (outcome.rescan) {
           channel.lastError = "微信登录已过期，请重新扫码";
           broadcast("accounts", order.listAccounts());
         }
         if (outcome.stop && outcome.blocked) stopForBlock(channel);
-        else if (outcome.stop) finishHit(channel, opened);
+        else if (outcome.stop) finishHit(channel, matched);
         persistChannelsNow();
+        if (outcome.openKey && outcome.openKey !== channel.orderAnnounced) {
+          channel.orderAnnounced = outcome.openKey;
+          try {
+            await pushMonitorOutcome(channel.doctor, matched, detectedAt, outcome);
+          } catch (error) {
+            channel.lastError = "推送失败：" + error.message;
+          }
+        }
       } catch (error) {
         if (!channel.running || error.name === "AbortError") return;
         channel.lastError = error.message || "锁号失败";
         if (error.scanExpired) broadcast("accounts", order.listAccounts());
       }
-    } else if (opened.length) {
-      finishHit(channel, opened);
+    } else if (matched.length) {
+      finishHit(channel, matched);
       persistChannelsNow();
       try {
-        await pushSlot(channel.doctor, opened, channel.lastAt.slice(0, 19));
+        await pushSlot(channel.doctor, matched, channel.lastAt);
       } catch (error) {
         channel.lastError = "推送失败：" + error.message;
       }
@@ -681,6 +745,21 @@ function sendJson(res, status, data) {
   res.end(body);
 }
 
+function actionableSlots(channel, opened) {
+  const orders = channel.orders || [];
+  if (!orders.length) return opened;
+  const waiting = orders.filter(function (item) {
+    return !item.locked && !item.blocked;
+  });
+  return opened.filter(function (work) {
+    return waiting.some(function (item) {
+      return (item.points || []).some(function (point) {
+        return slots.sameSlot(work, point);
+      });
+    });
+  });
+}
+
 function slotLine(slot) {
   return [
     [slot.hospitalname, slot.deptname].filter(Boolean).join(" "),
@@ -760,24 +839,30 @@ async function pushAll(title, lines, doctor) {
   if (failed.length) throw new Error("推送失败 " + failed.length + "/" + tokens.length + "：" + failed[0]);
 }
 
-async function pushSlot(doctor, opened, detectedAt, titlePrefix) {
-  const lines = [
-    [doctor.doctorname, doctor.doctorrank].filter(Boolean).join(" "),
-    (titlePrefix || "检测到有号") + "：" + detectedAt
-  ].concat(opened.map(slotLine));
-  await pushAll((doctor.doctorname || "医生") + " " + (titlePrefix || "有号"), lines, doctor);
+async function pushSlot(doctor, opened, detectedAt) {
+  await pushMonitorOutcome(doctor, opened, detectedAt, null);
 }
 
-async function pushOrderResult(doctor, records) {
-  const lines = ["下单结果"];
-  (records || []).forEach(function (item) {
-    lines.push([item.patientName, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" "));
-    (item.attempts || []).forEach(function (attempt, index) {
-      lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || ""));
+async function pushMonitorOutcome(doctor, opened, detectedAt, outcome) {
+  const lines = [
+    [doctor.doctorname, doctor.doctorrank].filter(Boolean).join(" "),
+    "检测到库存：" + (detectedAt || "")
+  ].concat((opened || []).map(slotLine));
+  if (outcome && outcome.orderAt) lines.push("触发下单：" + outcome.orderAt);
+  const records = (outcome && outcome.results) || [];
+  if (records.length) {
+    lines.push("下单结果");
+    records.forEach(function (item) {
+      lines.push([item.patientName, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" "));
+      (item.attempts || []).forEach(function (attempt, index) {
+        lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || ""));
+      });
     });
-  });
-  await pushAll((doctor.doctorname || "医生") + " 下单结果", lines, doctor);
-  writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】" + lines.slice(1).join("；"), ""]);
+    writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】" + lines.slice(2).join("；"), ""]);
+  } else if (outcome) {
+    lines.push(outcome.orderAt ? "下单结果：没有返回" : "未发出下单请求");
+  }
+  await pushAll((doctor.doctorname || "医生") + (records.length ? " 监控下单" : " 有号"), lines, doctor);
 }
 
 function snapshot() {
@@ -966,6 +1051,14 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, await order.pollScan(decodeURIComponent(scanPoll[1])));
     }
 
+    if (req.method === "POST" && url.pathname === "/api/accounts/online") {
+      const result = await order.checkAllOnline();
+      if ((result.results || []).some(function (item) { return item.state === "expired"; })) {
+        broadcast("accounts", order.listAccounts());
+      }
+      return sendJson(res, 200, result);
+    }
+
     if (req.method === "POST" && url.pathname === "/api/accounts/patients") {
       const body = await readBody(req);
       try {
@@ -1094,6 +1187,7 @@ function restoreChannels() {
   let kept = 0;
   let held = 0;
   state.channels.forEach(function (channel) {
+    dropDueSlots(channel);
     if (channel.orders.length && channel.orders.every(function (item) { return item.locked; })) channel.status = "hit";
     if (channel.status === "hit") {
       kept += 1;

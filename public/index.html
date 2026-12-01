@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
   <title>医生号源监控</title>
   <link rel="stylesheet" href="/style.css">
+  <script src="/lock-scale.js"></script>
 </head>
 <body>
   <header class="topbar">
@@ -36,7 +37,9 @@
       </div>
       <div id="account-current" class="account-current"></div>
       <div id="account-list" class="account-list"></div>
+      <div id="online-results" class="online-results"></div>
       <div class="account-actions">
+        <button id="online-toggle" type="button">验证在线</button>
         <button id="login-account" type="button">添加账号</button>
         <button id="clear-account" class="danger" type="button">清除当前账号</button>
       </div>

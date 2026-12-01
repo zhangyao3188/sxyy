@@ -97,6 +97,32 @@ function workIdentity(work, date) {
   ].join("|");
 }
 
+function localToday() {
+  const date = new Date();
+  const pad = function (value) {
+    return String(value).padStart(2, "0");
+  };
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function addDays(text, count) {
+  const parts = String(text || "").split("-");
+  if (parts.length < 3) return "";
+  const date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  if (Number.isNaN(date.getTime())) return "";
+  date.setDate(date.getDate() + count);
+  const pad = function (value) {
+    return String(value).padStart(2, "0");
+  };
+  return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate());
+}
+
+function weekdayLabel(text) {
+  const parts = String(text || "").split("-");
+  const date = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+  return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][date.getDay()] || "";
+}
+
 function buildBoards(decoded) {
   const dayMap = new Map();
   let fallback = null;
@@ -136,6 +162,27 @@ function buildBoards(decoded) {
   });
   const days = Array.from(dayMap.values());
   if (!days.length || !fallback) return [];
+  const anchor = (days.find(function (day) {
+    return String(day.today) === "1";
+  }) && normDate(days.find(function (day) {
+    return String(day.today) === "1";
+  }).wdate)) || localToday();
+  const latest = days.reduce(function (max, day) {
+    const date = normDate(day.wdate || day.workdate);
+    return date > max ? date : max;
+  }, "");
+  const horizon = addDays(anchor, 14);
+  if (latest && horizon && latest === addDays(anchor, 13)) {
+    days.push({
+      wdate: horizon,
+      workdate: horizon.slice(5),
+      weekinfo: weekdayLabel(horizon),
+      today: "",
+      works: [],
+      seen: new Set(),
+      pendingRelease: true
+    });
+  }
   const periodMap = new Map();
   periodMap.set("1", { periodcode: 1, periodname: "上午" });
   periodMap.set("3", { periodcode: 3, periodname: "下午" });
@@ -175,6 +222,11 @@ function buildBoards(decoded) {
       }) || matches[0] || null;
       const cell = workCell(work, day, period, fallback);
       cell.workdate = columns[index].workdate || cell.workdate;
+      if (day.pendingRelease) {
+        cell.empty = false;
+        cell.pendingRelease = true;
+        cell.availablecount = null;
+      }
       return cell;
     });
   });
