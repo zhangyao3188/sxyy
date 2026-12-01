@@ -569,22 +569,8 @@ function fillSuccess(card, channel, order) {
   const slotText = successSlotText(order);
   if (slotText) person.append(el("span", "", slotText));
   body.append(person);
-  const finished = (channel.orders || []).every(function (item) {
-    return item.locked;
-  });
-  let actions = card.querySelector(".channel-actions");
-  if (finished) {
-    if (!actions) {
-      actions = el("div", "channel-actions");
-      const remove = el("button", "danger", "删除");
-      remove.type = "button";
-      remove.setAttribute("data-delete", channel.id);
-      actions.append(remove);
-      card.append(actions);
-    }
-  } else if (actions) {
-    actions.remove();
-  }
+  const leftover = card.querySelector(".channel-actions");
+  if (leftover) leftover.remove();
 }
 
 function paintMonitorTabs() {
