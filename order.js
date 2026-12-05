@@ -12,8 +12,43 @@ let getEnv = function () {
   return require("./env");
 };
 
-function configure(reader) {
+let writeOrderLog = function () {};
+
+function configure(reader, options) {
   getEnv = reader;
+  if (options && typeof options.writeOrderLog === "function") writeOrderLog = options.writeOrderLog;
+}
+
+function orderFlowLine(text) {
+  return stampNow() + "-" + text;
+}
+
+function writeOrderFlow(lines) {
+  const list = Array.isArray(lines) ? lines.filter(function (item) {
+    return item != null && item !== "";
+  }) : [];
+  if (!list.length) return;
+  writeOrderLog(["=============="].concat(list).concat(["==============", ""]));
+}
+
+function slotBrief(work) {
+  return [
+    work.hospitalname,
+    work.deptname,
+    dayText(work.workdate),
+    work.weekinfo,
+    work.periodname,
+    work.availablecount != null ? "余号 " + work.availablecount : ""
+  ].filter(Boolean).join(" ");
+}
+
+function resourceBrief(item) {
+  return [
+    item.starttime || "无时间",
+    item.seqcode ? "#" + item.seqcode : "",
+    "state=" + (item.state != null ? item.state : "?"),
+    item.id != null ? "id=" + item.id : ""
+  ].filter(Boolean).join(" ");
 }
 
 function yybBase() {
@@ -813,7 +848,7 @@ function attemptText(attempt, index) {
   return "第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || "");
 }
 
-async function ensureOnce(account, person, point, signal) {
+async function ensureOnce(account, person, point, signal, flow) {
   const type = await treatType(account.ticket);
   const body = {
     hospitaluid: point.hospitaluid,
@@ -829,16 +864,28 @@ async function ensureOnce(account, person, point, signal) {
   };
   if (String(point.accesstype) === "2" && point.orderparam) body.orderparam = point.orderparam;
   delete body.code;
-  const record = await callApi("patient", "order/ensure", body, signal, { ticket: account.ticket });
-  const data = payloadOf(record) || {};
-  const info = data.orderinfo || data;
-  if (info && (info.orderid || info.orderno || data.orderinfo)) {
-    return (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
+  const target = [person.patientName, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
+  const reqBrief = "resid=" + body.resid + " workid=" + body.workid + " treattype=" + body.treattype + (point.periodOnly ? " 按时段" : "");
+  if (flow) flow.push(orderFlowLine("调用下单接口：" + target + "；" + reqBrief));
+  try {
+    const record = await callApi("patient", "order/ensure", body, signal, { ticket: account.ticket });
+    const data = payloadOf(record) || {};
+    const info = data.orderinfo || data;
+    if (info && (info.orderid || info.orderno || data.orderinfo)) {
+      const orderNo = (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
+      if (flow) flow.push(orderFlowLine("下单结果：成功 " + orderNo));
+      return orderNo;
+    }
+    const error = new Error((data && data.msg) || "锁号没有返回订单");
+    error.captcha = isCaptchaSignal(error.message, data);
+    error.payload = data;
+    throw error;
+  } catch (error) {
+    if (flow && !(error && error.name === "AbortError")) {
+      flow.push(orderFlowLine("下单结果：失败 " + ((error && error.message) || "未知错误")));
+    }
+    throw error;
   }
-  const error = new Error((data && data.msg) || "锁号没有返回订单");
-  error.captcha = isCaptchaSignal(error.message, data);
-  error.payload = data;
-  throw error;
 }
 
 function personQueued(channel, person) {
@@ -855,16 +902,19 @@ function stampNow() {
   return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds()) + "." + pad(date.getMilliseconds(), 3);
 }
 
-async function lockPerson(channel, person, point, signal) {
+async function lockPerson(channel, person, point, signal, flow) {
   const attempts = [];
   let account = await accountTicket(person.accountId);
   let refreshed = false;
   for (let i = 0; i < 2; i++) {
-    if (!personQueued(channel, person) || !channel.running) return attempts;
+    if (!personQueued(channel, person) || !channel.running) {
+      if (flow) flow.push(orderFlowLine("跳过下单：" + (person.patientName || "") + " 已不在队列或监控已停止"));
+      return attempts;
+    }
     let requestedAt = "";
     try {
       requestedAt = stampNow();
-      const orderNo = await ensureOnce(account, person, point, signal);
+      const orderNo = await ensureOnce(account, person, point, signal, flow);
       if (!personQueued(channel, person)) {
         if (!channel.orders) channel.orders = [];
         channel.orders.push(person);
@@ -886,11 +936,14 @@ async function lockPerson(channel, person, point, signal) {
       if (error && error.name === "AbortError") throw error;
       if (error && error.auth && !refreshed) {
         refreshed = true;
+        if (flow) flow.push(orderFlowLine("登录票据失效，尝试重新换票：" + (person.accountName || accountName(person.accountId))));
         try {
           account = await refreshAccount(person.accountId);
+          if (flow) flow.push(orderFlowLine("重新换票成功，准备重试下单"));
         } catch (refreshError) {
           if (refreshError && refreshError.name === "AbortError") throw refreshError;
           if (refreshError && refreshError.scanExpired) {
+            if (flow) flow.push(orderFlowLine("重新换票失败：微信登录已过期，请重新扫码"));
             attempts.push({ ok: false, message: refreshError.message || "微信登录已过期，请重新扫码", at: new Date().toISOString() });
             return attempts;
           }
@@ -900,6 +953,7 @@ async function lockPerson(channel, person, point, signal) {
         continue;
       }
       if (error && error.scanExpired) {
+        if (flow) flow.push(orderFlowLine("下单中断：微信登录已过期，请重新扫码"));
         attempts.push({ ok: false, message: error.message || "微信登录已过期，请重新扫码", at: new Date().toISOString() });
         return attempts;
       }
@@ -911,10 +965,12 @@ async function lockPerson(channel, person, point, signal) {
         at: new Date().toISOString(),
         requestedAt: requestedAt
       });
+      if (captcha && flow) flow.push(orderFlowLine("检测到验证码信号，按策略继续重试（不传验证码）"));
       if (!captcha && !isStockError(message)) {
         person.locked = false;
         person.blocked = true;
         person.blockReason = message;
+        if (flow) flow.push(orderFlowLine("非库存失败，标记阻断：" + message));
         return attempts;
       }
     }
@@ -929,6 +985,16 @@ async function lockOpened(channel, opened, helpers) {
   if (!orders.length) return { handled: false, stop: false, blocked: false };
   const settled = lockStop(orders);
   if (settled.stop) return { handled: true, stop: true, blocked: settled.blocked };
+  const doctorName = (channel.doctor && channel.doctor.doctorname) || "";
+  const flow = [];
+  const patients = orders.map(function (person) {
+    return (person.patientName || "") + (person.accountName ? "(" + person.accountName + ")" : "");
+  }).filter(Boolean).join("、");
+  flow.push(orderFlowLine(
+    "开启下单流程：医生【" + doctorName + "】" +
+    (opened || []).map(slotBrief).join("；") +
+    (patients ? "；就诊人：" + patients : "")
+  ));
   const signal = channel.abort && channel.abort.signal;
   let available = [];
   let rescan = orders.some(function (person) {
@@ -942,21 +1008,47 @@ async function lockOpened(channel, opened, helpers) {
   }) || orders[0];
   try {
     available = await withTicket(ticketPerson.accountId, async function (account) {
-    const found = [];
-    for (let i = 0; i < opened.length; i++) {
-      const work = opened[i];
-      if (!work.workId) continue;
-      const record = await callApi("patient", "app/doctorwork/queryResourceList", { workuid: work.workId }, signal, { ticket: account.ticket });
-      asResources(record).forEach(function (item) {
-        found.push({ work: work, item: item });
-      });
-    }
-    return found;
+      const found = [];
+      for (let i = 0; i < opened.length; i++) {
+        const work = opened[i];
+        if (!work.workId) {
+          flow.push(orderFlowLine("拉取号位列表：" + slotBrief(work) + "；跳过（缺少 workId）"));
+          continue;
+        }
+        try {
+          const record = await callApi("patient", "app/doctorwork/queryResourceList", { workuid: work.workId }, signal, { ticket: account.ticket });
+          const list = asResources(record);
+          list.forEach(function (item) {
+            found.push({ work: work, item: item });
+          });
+          const freeCount = list.filter(function (item) {
+            return Number(item.state) === 0 && item.starttime;
+          }).length;
+          const detail = list.slice(0, 20).map(resourceBrief).join("、");
+          flow.push(orderFlowLine(
+            "拉取号位列表 workuid=" + work.workId + "：" +
+            "成功；共 " + list.length + " 个，可约 " + freeCount + " 个" +
+            (detail ? "；明细：" + detail + (list.length > 20 ? "…" : "") : "")
+          ));
+        } catch (error) {
+          if (error && error.name === "AbortError") throw error;
+          flow.push(orderFlowLine(
+            "拉取号位列表 workuid=" + work.workId + "：失败 " + ((error && error.message) || "未知错误")
+          ));
+          throw error;
+        }
+      }
+      return found;
     });
   } catch (error) {
-    if (!(error && error.scanExpired)) throw error;
+    if (!(error && error.scanExpired)) {
+      flow.push(orderFlowLine("结束下单流程：拉取号位异常 " + ((error && error.message) || "未知错误")));
+      writeOrderFlow(flow);
+      throw error;
+    }
     rescan = true;
     available = [];
+    flow.push(orderFlowLine("拉取号位列表：失败 微信登录已过期，请重新扫码"));
   }
   const bookable = available.filter(function (entry) {
     return Number(entry.item.state) === 0 && entry.item.starttime;
@@ -1018,11 +1110,16 @@ async function lockOpened(channel, opened, helpers) {
   }
   let orderAt = "";
   const racers = [];
+  const skipNotes = [];
   orders.forEach(function (person) {
-    if (person.locked || person.blocked) return;
+    if (person.locked || person.blocked) {
+      skipNotes.push((person.patientName || "") + (person.locked ? "已锁号" : "已阻断"));
+      return;
+    }
     const account = findAccount(person.accountId);
     if (account && account.scanExpired) {
       rescan = true;
+      skipNotes.push((person.patientName || "") + "账号过期");
       return;
     }
     const periods = opened.filter(function (work) {
@@ -1032,9 +1129,22 @@ async function lockOpened(channel, opened, helpers) {
       if (diff) return diff;
       return workKey(a).localeCompare(workKey(b));
     });
-    if (!periods.length) return;
+    if (!periods.length) {
+      skipNotes.push((person.patientName || "") + "无匹配时段");
+      return;
+    }
     racers.push({ person: person, periods: periods, cursor: 0, attempts: [], lastPoint: null });
   });
+  if (skipNotes.length) flow.push(orderFlowLine("就诊人筛选：" + skipNotes.join("；")));
+  flow.push(orderFlowLine(
+    "下单候选：" + (racers.length
+      ? racers.map(function (racer) {
+        return (racer.person.patientName || "") + "→" + racer.periods.map(function (work) {
+          return dayText(work.workdate) + work.periodname + "(余号" + (work.availablecount || 0) + ")";
+        }).join("/");
+      }).join("；")
+      : "无可用就诊人")
+  ));
   const openKey = opened.map(function (work) {
     return dayText(work.workdate) + "|" + String(work.periodname || "");
   }).sort().join(",");
@@ -1042,6 +1152,7 @@ async function lockOpened(channel, opened, helpers) {
   let guard = racers.reduce(function (sum, racer) {
     return sum + racer.periods.length;
   }, 0) + 1;
+  let skipEmptyBatch = false;
   while (active.length && channel.running && guard > 0) {
     active = active.filter(function (racer) {
       return personQueued(channel, racer.person);
@@ -1058,6 +1169,7 @@ async function lockOpened(channel, opened, helpers) {
     });
     if (!groups.size) break;
     const batch = [];
+    const decideNotes = [];
     groups.forEach(function (group) {
       const seats = seatCount(group.work);
       const chosen = shuffle(group.racers).slice(0, Math.max(0, seats));
@@ -1069,6 +1181,13 @@ async function lockOpened(channel, opened, helpers) {
       const listed = available.some(function (entry) {
         return workKey(entry.work) === key;
       });
+      decideNotes.push(
+        slotBrief(group.work) +
+        " listed=" + (listed ? "是" : "否") +
+        " 可约号位=" + free.length +
+        " 分配名额=" + seats +
+        " 候选人数=" + group.racers.length
+      );
       chosen.forEach(function (racer, index) {
         const resource = free[index] || null;
         if (listed && !resource) return;
@@ -1078,15 +1197,30 @@ async function lockOpened(channel, opened, helpers) {
         if (!chosenSet.has(racer)) racer.cursor += 1;
       });
     });
+    if (decideNotes.length) flow.push(orderFlowLine("号位分配：" + decideNotes.join("；")));
     if (!batch.length) {
+      if (!skipEmptyBatch) {
+        skipEmptyBatch = true;
+        const reason = available.length
+          ? (bookable.length ? "有可约号位但本轮未分配到批次" : "资源列表有返回但无可约号位(state=0且有starttime)")
+          : "未拉到号位列表，且未能形成按时段下单批次";
+        flow.push(orderFlowLine("未发出下单请求：" + reason));
+      }
       active = active.filter(function (racer) {
         return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
       });
       continue;
     }
     if (!orderAt) orderAt = stampNow();
+    flow.push(orderFlowLine(
+      "本轮下单 " + batch.length + " 笔：" + batch.map(function (job) {
+        return (job.racer.person.patientName || "") + " " +
+          [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ") +
+          (job.point.periodOnly ? "(按时段)" : "(resid=" + job.point.id + ")");
+      }).join("；")
+    ));
     await Promise.all(batch.map(function (job) {
-      return lockPerson(channel, job.racer.person, job.point, signal).then(function (attempts) {
+      return lockPerson(channel, job.racer.person, job.point, signal, flow).then(function (attempts) {
         const label = [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ");
         attempts.forEach(function (item) {
           item.message = label + " " + (item.message || "");
@@ -1101,6 +1235,9 @@ async function lockOpened(channel, opened, helpers) {
       return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
     });
   }
+  if (!racers.length && !skipEmptyBatch) {
+    flow.push(orderFlowLine("未发出下单请求：没有可参与下单的就诊人"));
+  }
   const results = racers.filter(function (racer) {
     return racer.attempts.length;
   }).map(function (racer) {
@@ -1110,7 +1247,7 @@ async function lockOpened(channel, opened, helpers) {
       at: helpers.detectedAt,
       accountName: racer.person.accountName,
       patientName: racer.person.patientName,
-      doctorName: (channel.doctor && channel.doctor.doctorname) || "",
+      doctorName: doctorName,
       hospitalname: point.hospitalname || "",
       deptname: point.deptname || "",
       workdate: point.workdate || "",
@@ -1123,6 +1260,16 @@ async function lockOpened(channel, opened, helpers) {
     return record;
   });
   const done = lockStop(orders);
+  const successCount = results.filter(function (item) {
+    return item.success;
+  }).length;
+  flow.push(orderFlowLine(
+    "结束下单流程：" +
+    (orderAt ? "已触发下单" : "未发出下单请求") +
+    "；结果 " + results.length + " 笔(成功 " + successCount + ")" +
+    (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；全部完成停止监控") : "；继续监控")
+  ));
+  writeOrderFlow(flow);
   return {
     handled: true,
     stop: done.stop,

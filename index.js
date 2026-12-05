@@ -5,10 +5,6 @@ const { callApi } = require("./uhapi");
 const slots = require("./slots");
 const order = require("./order");
 let env = require("./env");
-order.configure(function () {
-  return env;
-});
-
 const PORT = Number(process.env.PORT) || 3780;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const LOG_DIR = path.join(__dirname, "logs");
@@ -72,6 +68,30 @@ function nowText() {
   );
 }
 
+(function stampConsole() {
+  ["log", "info", "warn", "error"].forEach(function (method) {
+    const original = console[method].bind(console);
+    console[method] = function () {
+      const args = Array.prototype.slice.call(arguments);
+      if (!args.length) {
+        original(nowText() + "-");
+        return;
+      }
+      if (typeof args[0] === "string") args[0] = nowText() + "-" + args[0];
+      else args.unshift(nowText() + "-");
+      original.apply(console, args);
+    };
+  });
+})();
+
+order.configure(function () {
+  return env;
+}, {
+  writeOrderLog: function (lines) {
+    writeOrderLog(lines);
+  }
+});
+
 function broadcast(event, data) {
   const payload = "event: " + event + "\ndata: " + JSON.stringify(data) + "\n\n";
   sseClients.forEach(function (res) {
@@ -120,19 +140,119 @@ function logJson(value) {
   return text;
 }
 
+const NETWORK_ERROR_WINDOW_MS = 10000;
+const NETWORK_ERROR_LIMIT = 6;
+const networkErrorAt = [];
+let fatalExiting = false;
+
+function isNetworkSideError(message) {
+  return /502|503|504|Bad Gateway|Gateway Time|Service Unavailable|请求超时|Timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|fetch failed|网络异常|网络错误|IP.?限制|访问受限|访问频繁|请求过于频繁|Too Many Requests|\b429\b|连接被重置|连接超时|网关|Cloudflare/i.test(String(message || ""));
+}
+
+function freezeChannelsForFatalExit() {
+  const kept = [];
+  state.channels.forEach(function (channel) {
+    const wasMonitoring = Boolean(channel.running) || channel.status === "running";
+    if (channel.abort) {
+      try {
+        channel.abort.abort();
+      } catch (error) {}
+      channel.abort = null;
+    }
+    if (channel.timer) {
+      clearInterval(channel.timer);
+      channel.timer = null;
+    }
+    channel.running = false;
+    channel.busy = false;
+    if (wasMonitoring && channel.status !== "hit") {
+      channel.status = "running";
+      channel.lastError = "异常熔断终止，待重启后继续监控";
+      kept.push((channel.doctor && channel.doctor.doctorname) || channel.id);
+    }
+  });
+  return kept;
+}
+
+async function pushFatalAlert(lines) {
+  const tokens = configuredTokens();
+  if (!tokens.length) throw new Error("未配置推送 token");
+  const content = lines.map(escapeHtml).join("<br>");
+  const results = await Promise.all(tokens.map(function (token) {
+    return sendPush(token, "监控异常熔断终止", content).then(function () {
+      return "";
+    }).catch(function (error) {
+      return error.message;
+    });
+  }));
+  const failed = results.filter(Boolean);
+  if (failed.length) throw new Error("推送失败 " + failed.length + "/" + tokens.length + "：" + failed[0]);
+}
+
+async function fatalExitForNetworkErrors(lastMessage) {
+  if (fatalExiting) return;
+  fatalExiting = true;
+  const count = networkErrorAt.length;
+  const tip = nowText() + "-异常熔断：10秒内网络错误 " + count + " 次（最近：" + (lastMessage || "未知") + "），终止程序";
+  console.error(tip);
+  try {
+    fs.mkdirSync(ERROR_LOG_DIR, { recursive: true });
+    fs.appendFileSync(path.join(ERROR_LOG_DIR, nowText().slice(0, 10) + ".log"), tip + "\n\n");
+  } catch (error) {}
+
+  let keptNames = [];
+  try {
+    keptNames = freezeChannelsForFatalExit();
+    persistChannelsNow();
+    console.error(nowText() + "-异常熔断：已保存监控缓存，待重启后继续 " + keptNames.length + " 个任务");
+  } catch (error) {
+    console.error(nowText() + "-异常熔断：保存监控缓存失败：" + ((error && error.message) || "未知错误"));
+  }
+
+  const pushLines = [
+    "触发异常熔断，程序即将终止",
+    "窗口：10秒内网络错误 " + count + " 次",
+    "最近错误：" + (lastMessage || "未知"),
+    "监控数据已保存，下次启动将继续监控",
+    keptNames.length ? ("保留任务：" + keptNames.join("、")) : "当前无运行中的监控任务"
+  ];
+  try {
+    await pushFatalAlert(pushLines);
+    console.error(nowText() + "-异常熔断：推送已完成，即将退出");
+  } catch (error) {
+    console.error(nowText() + "-异常熔断：推送失败：" + ((error && error.message) || "未知错误") + "，仍将退出");
+  }
+  process.exit(1);
+}
+
+function trackNetworkErrorLog(message) {
+  if (fatalExiting || !isNetworkSideError(message)) return;
+  const now = Date.now();
+  networkErrorAt.push(now);
+  while (networkErrorAt.length && now - networkErrorAt[0] > NETWORK_ERROR_WINDOW_MS) {
+    networkErrorAt.shift();
+  }
+  if (networkErrorAt.length < NETWORK_ERROR_LIMIT) return;
+  fatalExitForNetworkErrors(message).catch(function () {
+    process.exit(1);
+  });
+}
+
 function writeApiError(meta, service, apiPath, data, error) {
   if (!error || error.name === "AbortError") return;
   const record = error.record || {};
   const time = nowText();
   const doctorName = (meta && (meta.doctorName || meta.title)) || "未知";
+  const message = error.message || "请求失败";
   fs.mkdirSync(ERROR_LOG_DIR, { recursive: true });
   fs.appendFile(path.join(ERROR_LOG_DIR, time.slice(0, 10) + ".log"), [
-    time + "-医生【" + doctorName + "】" + (error.message || "请求失败"),
+    time + "-医生【" + doctorName + "】" + message,
     "接口：" + service + "/" + apiPath,
     "入参：" + logJson(record.request != null ? record.request : data),
     "出参：" + logJson(record.response),
     ""
   ].join("\n") + "\n", function () {});
+  trackNetworkErrorLog(message);
 }
 
 function publicChannel(channel) {
@@ -339,7 +459,7 @@ function dropDueSlots(channel) {
 }
 
 async function pollChannel(channel) {
-  if (!channel.running) return;
+  if (fatalExiting || !channel.running) return;
   if (dropDueSlots(channel) && !channel.running) return;
   if (channel.busy) {
     channel.skipped += 1;
@@ -414,6 +534,12 @@ async function pollChannel(channel) {
       } catch (error) {
         if (!channel.running || error.name === "AbortError") return;
         channel.lastError = error.message || "锁号失败";
+        writeOrderLog([
+          "==============",
+          nowText() + "-下单流程异常：医生【" + (channel.doctor.doctorname || "") + "】" + (error.message || "锁号失败"),
+          "==============",
+          ""
+        ]);
         if (error.scanExpired) broadcast("accounts", order.listAccounts());
       }
     } else if (matched.length) {
