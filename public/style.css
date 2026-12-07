@@ -170,6 +170,79 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 .status.stopped { color: #667085; }
 .watch { margin: 6px 0 0; padding-left: 16px; }
 .hidden { display: none; }
+
+body.auth-pending {
+  overflow: hidden;
+}
+
+.auth-gate {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 48px 12px 12px;
+  background: #f3f4f6;
+}
+
+body:not(.auth-pending) .auth-gate {
+  display: none;
+}
+
+.auth-card {
+  width: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  background: #fff;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.auth-card .panel-head {
+  margin-bottom: 0;
+}
+
+.auth-card h1 {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.auth-hint {
+  color: #667085;
+}
+
+.auth-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.auth-row input {
+  flex: 1;
+  min-width: 0;
+}
+
+.auth-message {
+  min-height: 1.2em;
+  margin: 0;
+  color: #b42318;
+}
+
+button.auth-logout {
+  background: #fff;
+  color: #333;
+  border-color: #d0d5dd;
+  padding: 4px 10px;
+}
+
+.app-shell {
+  min-height: 100%;
+}
+
 .account-box { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 button.alarm-toggle {
   display: inline-flex;
@@ -347,6 +420,14 @@ button.order-drop {
   font-size: 12px;
 }
 .order-slots { margin: 2px 0 0; padding-left: 16px; }
+.order-slot { list-style: disc; }
+.order-slot-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.order-slot-row > span { flex: 1; min-width: 0; }
 .admin-page { padding: 12px; display: flex; flex-direction: column; gap: 10px; }
 .admin-page .channel { margin-bottom: 0; }
 #records { display: flex; flex-direction: column; gap: 8px; }

@@ -6,5 +6,7 @@ module.exports = {
   yybBaseUrl: "http://8.148.75.17:12312",
   yybProtocolToken: "",
   miniAppId: "wx2184acfbec0b5f08",
-  adminPassword: "sx-monitor"
+  adminPassword: "zhangyao3188..",
+  // 首页授权口令；通过后发放永久 token（存本机），换设备需重新输入
+  accessPassword: "zhangyao3188.."
 };

@@ -7,7 +7,21 @@
   <link rel="stylesheet" href="/style.css">
   <script src="/lock-scale.js"></script>
 </head>
-<body>
+<body class="auth-pending">
+  <div id="auth-gate" class="auth-gate">
+    <form id="auth-form" class="auth-card" autocomplete="off">
+      <div class="panel-head">
+        <h1>test</h1>
+      </div>
+      <p class="auth-hint">请输入授权口令</p>
+      <div class="auth-row">
+        <input id="auth-password" name="password" type="password" autocomplete="current-password" placeholder="授权口令" required>
+        <button type="submit">进入</button>
+      </div>
+      <p id="auth-message" class="auth-message" aria-live="polite"></p>
+    </form>
+  </div>
+  <div id="app-shell" class="app-shell hidden">
   <header class="topbar">
     <h1>医生号源监控</h1>
     <form id="token-form" class="token-form hidden">
@@ -25,6 +39,7 @@
         <span class="face-letter">登</span>
       </button>
       <button id="scan-hint" class="scan-hint hidden" type="button">请重新扫码</button>
+      <button id="auth-logout" class="auth-logout" type="button">退出授权</button>
     </div>
   </header>
   <div id="account-mask" class="dialog-mask hidden">
@@ -123,6 +138,7 @@
       <div id="channels" class="channels"></div>
     </section>
   </main>
+  </div>
 
   <script src="/app.js"></script>
 </body>

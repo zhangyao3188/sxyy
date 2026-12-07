@@ -1317,8 +1317,12 @@ function publicOrder(order) {
       return {
         starttime: point.any && !point.starttime ? "随机号点" : point.starttime,
         workdate: point.workdate,
+        weekinfo: point.weekinfo || "",
+        periodcode: point.periodcode,
         periodname: point.periodname,
+        hospitaluid: point.hospitaluid || "",
         hospitalname: point.hospitalname,
+        deptuid: point.deptuid || "",
         deptname: point.deptname
       };
     }),

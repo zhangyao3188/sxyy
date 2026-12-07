@@ -4,8 +4,11 @@ const path = require("path");
 const { callApi } = require("./uhapi");
 const slots = require("./slots");
 const order = require("./order");
+const auth = require("./auth");
 let env = require("./env");
-const PORT = Number(process.env.PORT) || 3780;
+const PORT = Number(process.env.PORT) || 13138;
+// 管理页暂不对外开放；改 true 可恢复 /admin 与相关接口
+const ADMIN_PUBLIC = false;
 const PUBLIC_DIR = path.join(__dirname, "public");
 const LOG_DIR = path.join(__dirname, "logs");
 const ORDER_LOG_DIR = path.join(__dirname, "order-logs");
@@ -90,6 +93,9 @@ order.configure(function () {
   writeOrderLog: function (lines) {
     writeOrderLog(lines);
   }
+});
+auth.configure(function () {
+  return env;
 });
 
 function broadcast(event, data) {
@@ -656,12 +662,50 @@ function slotsFromOrders(orders) {
   return list;
 }
 
-function removePatientOrder(channel, accountId, patientId) {
+function hasSlotFilter(slot) {
+  if (!slot || typeof slot !== "object") return false;
+  return Boolean(
+    slot.workdate ||
+    slot.periodname ||
+    slot.periodcode != null && slot.periodcode !== "" ||
+    slot.hospitaluid ||
+    slot.deptuid ||
+    slot.hospitalname ||
+    slot.deptname
+  );
+}
+
+function pointMatchesFilter(point, slot) {
+  if (!hasSlotFilter(slot)) return true;
+  if (slot.hospitaluid || slot.deptuid || (slot.periodcode != null && slot.periodcode !== "")) {
+    return slots.sameSlot(point, slot);
+  }
+  if (String(point.workdate || "") !== String(slot.workdate || "")) return false;
+  if (String(point.periodname || "") !== String(slot.periodname || "")) return false;
+  if (slot.hospitalname && point.hospitalname && String(point.hospitalname) !== String(slot.hospitalname)) return false;
+  if (slot.deptname && point.deptname && String(point.deptname) !== String(slot.deptname)) return false;
+  return true;
+}
+
+function removePatientOrder(channel, accountId, patientId, slot) {
   const before = channel.orders || [];
-  const next = before.filter(function (item) {
-    return !(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId));
+  let touched = false;
+  const next = [];
+  before.forEach(function (item) {
+    if (!(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId))) {
+      next.push(item);
+      return;
+    }
+    touched = true;
+    if (!hasSlotFilter(slot) || item.locked) return;
+    const keptPoints = (item.points || []).filter(function (point) {
+      return !pointMatchesFilter(point, slot);
+    });
+    if (!keptPoints.length) return;
+    item.points = keptPoints;
+    next.push(item);
   });
-  if (next.length === before.length) return { missing: true };
+  if (!touched) return { missing: true };
   channel.orders = next;
   if (!next.length) {
     removeChannel(channel);
@@ -669,6 +713,11 @@ function removePatientOrder(channel, accountId, patientId) {
   }
   const kept = slotsFromOrders(next);
   if (kept.length) channel.slots = kept;
+  else if (!next.some(function (item) { return !item.locked; })) {
+    // 仅剩已锁号记录时保留原 slots，不影响成功展示
+  } else {
+    channel.slots = kept;
+  }
   const active = next.some(function (item) {
     return !item.locked && !item.blocked;
   });
@@ -1030,6 +1079,30 @@ function sendFile(res, filePath) {
 const server = http.createServer(async function (req, res) {
   const url = new URL(req.url, "http://127.0.0.1");
   try {
+    if (req.method === "POST" && url.pathname === "/api/auth/login") {
+      const body = await readBody(req);
+      const token = auth.login(body.password);
+      res.setHeader("Set-Cookie", auth.cookieHeader(token));
+      return sendJson(res, 200, { ok: true, token: token });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/auth/verify") {
+      const token = auth.tokenFromRequest(req, url);
+      if (!auth.isValidToken(token)) return sendJson(res, 401, { ok: false, message: "未授权或授权已失效，请重新输入口令" });
+      res.setHeader("Set-Cookie", auth.cookieHeader(token));
+      return sendJson(res, 200, { ok: true });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+      const token = auth.tokenFromRequest(req, url);
+      if (token) auth.revokeToken(token);
+      res.setHeader("Set-Cookie", auth.clearCookieHeader());
+      return sendJson(res, 200, { ok: true });
+    }
+
+    // 管理端独立鉴权；监控 SSE 与后台轮询/下单链路不走首页授权，避免拖慢监控
+    if (auth.needsAccess(url.pathname)) auth.requireAccess(req, url);
+
     if (req.method === "GET" && url.pathname === "/api/events") {
       res.writeHead(200, {
         "Content-Type": "text/event-stream; charset=utf-8",
@@ -1150,7 +1223,17 @@ const server = http.createServer(async function (req, res) {
         if (accountId == null || accountId === "" || patientId == null || patientId === "") {
           return sendJson(res, 400, { message: "请选择就诊人" });
         }
-        const outcome = removePatientOrder(channel, accountId, patientId);
+        const slot = body && body.slot ? body.slot : {
+          workdate: body && body.workdate,
+          weekinfo: body && body.weekinfo,
+          periodcode: body && body.periodcode,
+          periodname: body && body.periodname,
+          hospitaluid: body && body.hospitaluid,
+          hospitalname: body && body.hospitalname,
+          deptuid: body && body.deptuid,
+          deptname: body && body.deptname
+        };
+        const outcome = removePatientOrder(channel, accountId, patientId, slot);
         if (outcome.missing) return sendJson(res, 404, { message: "这位就诊人不在监控中" });
         return sendJson(res, 200, outcome.channel ? { channel: outcome.channel } : { deleted: true });
       }
@@ -1159,6 +1242,11 @@ const server = http.createServer(async function (req, res) {
     }
 
     if (req.method === "GET" && url.pathname === "/admin") {
+      if (!ADMIN_PUBLIC) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
       return sendFile(res, path.join(PUBLIC_DIR, "admin.html"));
     }
 
@@ -1231,6 +1319,7 @@ const server = http.createServer(async function (req, res) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/admin/login") {
+      if (!ADMIN_PUBLIC) return sendJson(res, 404, { message: "Not found" });
       const body = await readBody(req);
       const token = order.loginAdmin(body.password);
       res.setHeader("Set-Cookie", "admin_session=" + token + "; HttpOnly; Path=/; SameSite=Lax");
@@ -1238,18 +1327,26 @@ const server = http.createServer(async function (req, res) {
     }
 
     if (req.method === "POST" && url.pathname === "/api/admin/logout") {
+      if (!ADMIN_PUBLIC) return sendJson(res, 404, { message: "Not found" });
       order.logoutAdmin(req);
       res.setHeader("Set-Cookie", "admin_session=; HttpOnly; Path=/; Max-Age=0; SameSite=Lax");
       return sendJson(res, 200, { ok: true });
     }
 
     if (req.method === "GET" && url.pathname === "/api/admin/records") {
+      if (!ADMIN_PUBLIC) return sendJson(res, 404, { message: "Not found" });
       if (!order.adminCookie(req)) return sendJson(res, 401, { message: "请先登录" });
       return sendJson(res, 200, { records: order.listRecords() });
     }
 
     if (req.method === "GET") {
       const rel = decodeURIComponent(url.pathname === "/" ? "index.html" : url.pathname).replace(/^[/\\]+/, "");
+      // 关闭管理页时，禁止通过静态路径直接打开 admin.html
+      if (!ADMIN_PUBLIC && /(^|[/\\])admin\.html$/i.test(rel)) {
+        res.writeHead(404);
+        res.end("Not found");
+        return;
+      }
       const filePath = path.resolve(PUBLIC_DIR, rel);
       const relative = path.relative(PUBLIC_DIR, filePath);
       if (relative.startsWith("..") || path.isAbsolute(relative)) {

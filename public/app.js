@@ -135,15 +135,83 @@ function avatar(url, name) {
   return image;
 }
 
+const ACCESS_TOKEN_KEY = "slot-access-token";
+let appBooted = false;
+let authRedirecting = false;
+
+function getAccessToken() {
+  return localStorage.getItem(ACCESS_TOKEN_KEY) || "";
+}
+
+function setAccessToken(token) {
+  const value = String(token || "").trim();
+  if (!value) {
+    localStorage.removeItem(ACCESS_TOKEN_KEY);
+    return;
+  }
+  localStorage.setItem(ACCESS_TOKEN_KEY, value);
+}
+
+function showAuthGate(message) {
+  document.body.classList.add("auth-pending");
+  const shell = document.querySelector("#app-shell");
+  const gate = document.querySelector("#auth-gate");
+  if (shell) shell.classList.add("hidden");
+  if (gate) gate.classList.remove("hidden");
+  const text = document.querySelector("#auth-message");
+  if (text) text.textContent = message || "";
+  const input = document.querySelector("#auth-password");
+  if (input) {
+    input.value = "";
+    setTimeout(function () {
+      input.focus();
+    }, 0);
+  }
+}
+
+function showAppShell() {
+  document.body.classList.remove("auth-pending");
+  const shell = document.querySelector("#app-shell");
+  const gate = document.querySelector("#auth-gate");
+  if (shell) shell.classList.remove("hidden");
+  if (gate) gate.classList.add("hidden");
+}
+
+function forceReauth(message) {
+  if (authRedirecting) return;
+  authRedirecting = true;
+  setAccessToken("");
+  showAuthGate(message || "授权已失效，请重新输入口令");
+}
+
+async function logoutAccess() {
+  try {
+    await api("/api/auth/logout", {});
+  } catch (error) {
+    // 即使接口失败也清本地授权，确保回到授权页
+  }
+  setAccessToken("");
+  authRedirecting = false;
+  showAuthGate("");
+}
+
 async function api(path, body) {
+  const headers = {};
+  if (body != null) headers["Content-Type"] = "application/json";
+  const token = getAccessToken();
+  if (token) headers.Authorization = "Bearer " + token;
   const response = await fetch(path, {
     method: body == null ? "GET" : "POST",
-    headers: body == null ? {} : { "Content-Type": "application/json" },
+    headers: headers,
     body: body == null ? undefined : JSON.stringify(body)
   });
   const data = await response.json().catch(function () {
     return { message: "服务没有返回 JSON" };
   });
+  if (response.status === 401 && path.indexOf("/api/auth/") !== 0) {
+    forceReauth(data.message || "未授权或授权已失效，请重新输入口令");
+    throw new Error(data.message || "未授权或授权已失效，请重新输入口令");
+  }
   if (!response.ok) throw new Error(data.message || "请求失败");
   return data;
 }
@@ -319,17 +387,29 @@ function samePeriodRow(point, row) {
   return true;
 }
 
-function personSlotLines(item, rows) {
+function pointIdentity(point) {
+  return [
+    point.hospitaluid || point.hospitalname || "",
+    point.deptuid || point.deptname || "",
+    point.workdate || "",
+    point.periodcode != null && point.periodcode !== "" ? point.periodcode : (point.periodname || "")
+  ].join("|");
+}
+
+function personSlotEntries(item, rows) {
   const seen = new Set();
   const lines = [];
   (item.points || []).forEach(function (point) {
-    const key = [point.hospitalname || "", point.deptname || "", point.workdate || "", point.periodname || ""].join("|");
+    const key = pointIdentity(point);
     if (seen.has(key)) return;
     seen.add(key);
     const row = (rows || []).find(function (candidate) {
       return samePeriodRow(point, candidate);
     });
-    lines.push(row ? watchText(row) : [point.hospitalname, point.deptname, point.workdate, point.periodname].filter(Boolean).join(" "));
+    lines.push({
+      point: point,
+      text: row ? watchText(row) : [point.hospitalname, point.deptname, point.workdate, point.periodname].filter(Boolean).join(" ")
+    });
   });
   return lines;
 }
@@ -455,20 +535,39 @@ function fillChannel(card, channel) {
       main.append(el("span", "", "就诊人：" + (item.patientName || "")));
       main.append(el("span", "", stateText));
       if (item.blocked && item.blockReason) main.append(el("span", "", item.blockReason));
-      const drop = el("button", "order-drop", "删除");
-      drop.type = "button";
-      drop.setAttribute("data-drop-order", channel.id);
-      drop.setAttribute("data-account-id", item.accountId || "");
-      drop.setAttribute("data-patient-id", item.patientId || "");
-      head.append(main, drop);
+      head.append(main);
       person.append(head);
-      const lines = personSlotLines(item, rows);
+      const lines = personSlotEntries(item, rows);
       if (lines.length) {
-        const slots = el("ul", "order-slots");
-        lines.forEach(function (line) {
-          slots.append(el("li", "", line));
+        const slotList = el("ul", "order-slots");
+        lines.forEach(function (entry) {
+          const row = el("li", "order-slot");
+          const line = el("div", "order-slot-row");
+          line.append(el("span", "", entry.text));
+          const drop = el("button", "order-drop", "删除");
+          drop.type = "button";
+          drop.setAttribute("data-drop-order", channel.id);
+          drop.setAttribute("data-account-id", item.accountId || "");
+          drop.setAttribute("data-patient-id", item.patientId || "");
+          drop.setAttribute("data-workdate", entry.point.workdate || "");
+          drop.setAttribute("data-periodname", entry.point.periodname || "");
+          drop.setAttribute("data-periodcode", entry.point.periodcode != null ? String(entry.point.periodcode) : "");
+          drop.setAttribute("data-hospitaluid", entry.point.hospitaluid || "");
+          drop.setAttribute("data-hospitalname", entry.point.hospitalname || "");
+          drop.setAttribute("data-deptuid", entry.point.deptuid || "");
+          drop.setAttribute("data-deptname", entry.point.deptname || "");
+          line.append(drop);
+          row.append(line);
+          slotList.append(row);
         });
-        person.append(slots);
+        person.append(slotList);
+      } else {
+        const drop = el("button", "order-drop", "删除");
+        drop.type = "button";
+        drop.setAttribute("data-drop-order", channel.id);
+        drop.setAttribute("data-account-id", item.accountId || "");
+        drop.setAttribute("data-patient-id", item.patientId || "");
+        head.append(drop);
       }
       orders.append(person);
     });
@@ -655,7 +754,9 @@ function activeAccount() {
 function accountImage(account) {
   const image = el("img", "face-img");
   image.alt = "";
-  image.src = "/api/accounts/" + encodeURIComponent(account.id) + "/avatar";
+  const token = getAccessToken();
+  image.src = "/api/accounts/" + encodeURIComponent(account.id) + "/avatar" +
+    (token ? "?access_token=" + encodeURIComponent(token) : "");
   image.addEventListener("error", function () {
     image.remove();
   });
@@ -1171,22 +1272,71 @@ document.querySelector(".monitor-tabs").addEventListener("click", function (even
   renderChannels();
 });
 
-function dropKey(channelId, accountId, patientId) {
-  return String(channelId) + "\u0001" + String(accountId) + "\u0001" + String(patientId);
+function dropKey(channelId, accountId, patientId, slot) {
+  const base = String(channelId) + "\u0001" + String(accountId) + "\u0001" + String(patientId);
+  if (!slot) return base;
+  return base + "\u0001" + pointIdentity(slot);
 }
 
-function dropPatient(channel, accountId, patientId) {
-  const key = dropKey(channel.id, accountId, patientId);
+function slotFromDropButton(button) {
+  if (!button) return null;
+  const workdate = button.getAttribute("data-workdate") || "";
+  const periodname = button.getAttribute("data-periodname") || "";
+  const periodcode = button.getAttribute("data-periodcode") || "";
+  const hospitaluid = button.getAttribute("data-hospitaluid") || "";
+  const hospitalname = button.getAttribute("data-hospitalname") || "";
+  const deptuid = button.getAttribute("data-deptuid") || "";
+  const deptname = button.getAttribute("data-deptname") || "";
+  if (!workdate && !periodname && !periodcode && !hospitaluid && !deptuid && !hospitalname && !deptname) return null;
+  return {
+    workdate: workdate,
+    periodname: periodname,
+    periodcode: periodcode,
+    hospitaluid: hospitaluid,
+    hospitalname: hospitalname,
+    deptuid: deptuid,
+    deptname: deptname
+  };
+}
+
+function sameDropSlot(point, slot) {
+  if (!slot) return true;
+  if (String(point.workdate || "") !== String(slot.workdate || "")) return false;
+  if (slot.periodcode && point.periodcode != null && point.periodcode !== "" && String(point.periodcode) === String(slot.periodcode)) {
+    if (slot.hospitaluid && point.hospitaluid && String(slot.hospitaluid) !== String(point.hospitaluid)) return false;
+    if (slot.deptuid && point.deptuid && String(slot.deptuid) !== String(point.deptuid)) return false;
+    return true;
+  }
+  if (String(point.periodname || "") !== String(slot.periodname || "")) return false;
+  if (slot.hospitalname && point.hospitalname && String(slot.hospitalname) !== String(point.hospitalname)) return false;
+  if (slot.deptname && point.deptname && String(slot.deptname) !== String(point.deptname)) return false;
+  return true;
+}
+
+function dropPatient(channel, accountId, patientId, slot) {
+  const key = dropKey(channel.id, accountId, patientId, slot);
   if (pendingDrop.has(key)) return;
   const target = (channel.orders || []).find(function (item) {
     return String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId);
   });
   const patientName = (target && target.patientName) || "";
-  if (!window.confirm("确定删除就诊人【" + patientName + "】的这条记录吗？删除后不可恢复。")) return;
+  const slotText = slot
+    ? [slot.hospitalname, slot.deptname, slot.workdate, slot.periodname].filter(Boolean).join(" ")
+    : "";
+  const tip = slotText
+    ? "确定删除就诊人【" + patientName + "】的时段【" + slotText + "】吗？删除后不可恢复。"
+    : "确定删除就诊人【" + patientName + "】的这条记录吗？删除后不可恢复。";
+  if (!window.confirm(tip)) return;
   pendingDrop.add(key);
-  channel.orders = (channel.orders || []).filter(function (item) {
-    return !(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId));
-  });
+  channel.orders = (channel.orders || []).map(function (item) {
+    if (!(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId))) return item;
+    if (!slot || item.locked) return null;
+    const kept = (item.points || []).filter(function (point) {
+      return !sameDropSlot(point, slot);
+    });
+    if (!kept.length) return null;
+    return Object.assign({}, item, { points: kept });
+  }).filter(Boolean);
   if (!channel.orders.length) {
     pendingDelete.add(channel.id);
     page.channels = page.channels.filter(function (item) {
@@ -1194,10 +1344,9 @@ function dropPatient(channel, accountId, patientId) {
     });
   }
   renderChannels();
-  api("/api/monitors/" + encodeURIComponent(channel.id) + "/patient", {
-    accountId: accountId,
-    patientId: patientId
-  }).catch(function (error) {
+  const payload = { accountId: accountId, patientId: patientId };
+  if (slot) payload.slot = slot;
+  api("/api/monitors/" + encodeURIComponent(channel.id) + "/patient", payload).catch(function (error) {
     pendingDrop.delete(key);
     pendingDelete.delete(channel.id);
     alert(error.message);
@@ -1211,7 +1360,14 @@ ui.channels.addEventListener("pointerdown", function (event) {
     const channel = page.channels.find(function (item) {
       return item.id === id;
     });
-    if (channel) dropPatient(channel, drop.getAttribute("data-account-id"), drop.getAttribute("data-patient-id"));
+    if (channel) {
+      dropPatient(
+        channel,
+        drop.getAttribute("data-account-id"),
+        drop.getAttribute("data-patient-id"),
+        slotFromDropButton(drop)
+      );
+    }
     return;
   }
   const settings = event.target.closest("[data-settings]");
@@ -1378,6 +1534,7 @@ const savedToken = sessionStorage.getItem("slot-push-token") || "";
 if (savedToken) ui.pushToken.value = savedToken;
 
 function listen() {
+  // 监控 SSE 不做授权校验，避免实时推送被鉴权拖慢
   const source = new EventSource("/api/events");
   source.addEventListener("channels", function (event) {
     const data = JSON.parse(event.data);
@@ -1392,16 +1549,38 @@ function listen() {
       const found = (data.channels || []).find(function (channel) {
         return channel.id === parts[0];
       });
-      if (!found || !(found.orders || []).some(function (order) {
-        return String(order.accountId) === parts[1] && String(order.patientId) === parts[2];
-      })) pendingDrop.delete(key);
+      if (!found) {
+        pendingDrop.delete(key);
+        return;
+      }
+      const order = (found.orders || []).find(function (item) {
+        return String(item.accountId) === parts[1] && String(item.patientId) === parts[2];
+      });
+      if (!order) {
+        pendingDrop.delete(key);
+        return;
+      }
+      if (parts.length >= 4) {
+        const still = (order.points || []).some(function (point) {
+          return pointIdentity(point) === parts[3];
+        });
+        if (!still) pendingDrop.delete(key);
+      }
     });
     page.channels = (data.channels || []).filter(function (channel) {
       return !pendingDelete.has(channel.id);
     }).map(function (channel) {
-      channel.orders = (channel.orders || []).filter(function (order) {
-        return !pendingDrop.has(dropKey(channel.id, order.accountId, order.patientId));
-      });
+      channel.orders = (channel.orders || []).map(function (order) {
+        if (pendingDrop.has(dropKey(channel.id, order.accountId, order.patientId))) return null;
+        const keptPoints = (order.points || []).filter(function (point) {
+          return !pendingDrop.has(dropKey(channel.id, order.accountId, order.patientId, point));
+        });
+        if ((order.points || []).length && !keptPoints.length && !order.locked) return null;
+        if (keptPoints.length !== (order.points || []).length) {
+          return Object.assign({}, order, { points: keptPoints });
+        }
+        return order;
+      }).filter(Boolean);
       if (pendingStop.has(channel.id) && channel.status === "running") {
         channel.status = "stopped";
         return channel;
@@ -1426,19 +1605,71 @@ function listen() {
   });
 }
 
-loadAccounts().catch(function (error) {
-  ui.loginAccount.textContent = error.message;
+function bootApp() {
+  if (appBooted) return;
+  appBooted = true;
+  authRedirecting = false;
+  showAppShell();
+  loadAccounts().catch(function (error) {
+    ui.loginAccount.textContent = error.message;
+  });
+  api("/api/state").then(function (data) {
+    applyState(data);
+    listen();
+    if (savedToken && !data.pushTokenSet) {
+      return api("/api/push-token", { token: savedToken }).then(function (result) {
+        ui.tokenState.textContent = result.pushTokenSet ? "已填写" : "未填写";
+      });
+    }
+  }).catch(function (error) {
+    if (getAccessToken()) ui.tokenState.textContent = error.message;
+    if (getAccessToken()) listen();
+  });
+}
+
+async function verifyAccess() {
+  const token = getAccessToken();
+  if (!token) {
+    showAuthGate("");
+    return false;
+  }
+  const response = await fetch("/api/auth/verify", {
+    headers: { Authorization: "Bearer " + token }
+  });
+  if (!response.ok) {
+    setAccessToken("");
+    showAuthGate("授权已失效，请重新输入口令");
+    return false;
+  }
+  return true;
+}
+
+document.querySelector("#auth-form").addEventListener("submit", async function (event) {
+  event.preventDefault();
+  const message = document.querySelector("#auth-message");
+  const input = document.querySelector("#auth-password");
+  const button = document.querySelector("#auth-form button[type='submit']");
+  message.textContent = "";
+  button.disabled = true;
+  try {
+    const data = await api("/api/auth/login", { password: input.value });
+    setAccessToken(data.token || "");
+    authRedirecting = false;
+    if (appBooted) showAppShell();
+    else bootApp();
+  } catch (error) {
+    message.textContent = error.message || "授权失败";
+  } finally {
+    button.disabled = false;
+  }
 });
 
-api("/api/state").then(function (data) {
-  applyState(data);
-  listen();
-  if (savedToken && !data.pushTokenSet) {
-    return api("/api/push-token", { token: savedToken }).then(function (result) {
-      ui.tokenState.textContent = result.pushTokenSet ? "已填写" : "未填写";
-    });
-  }
-}).catch(function (error) {
-  ui.tokenState.textContent = error.message;
-  listen();
+document.querySelector("#auth-logout").addEventListener("click", function () {
+  logoutAccess();
+});
+
+verifyAccess().then(function (ok) {
+  if (ok) bootApp();
+}).catch(function () {
+  showAuthGate("授权校验失败，请重新输入口令");
 });
