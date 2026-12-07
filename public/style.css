@@ -168,6 +168,7 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 .status.hit, .success-time { color: #067647; }
 .status.error, .error-text { color: #b42318; }
 .status.stopped { color: #667085; }
+.status.paused { color: #b54708; }
 .watch { margin: 6px 0 0; padding-left: 16px; }
 .hidden { display: none; }
 
@@ -237,6 +238,19 @@ button.auth-logout {
   color: #333;
   border-color: #d0d5dd;
   padding: 4px 10px;
+}
+
+button.monitor-pause {
+  background: #fff;
+  color: #1d4f91;
+  border-color: #d0d5dd;
+  padding: 4px 10px;
+}
+
+button.monitor-pause.is-paused {
+  background: #b42318;
+  border-color: #b42318;
+  color: #fff;
 }
 
 .app-shell {

@@ -20,7 +20,8 @@ const state = {
   pushToken: "",
   channels: new Map(),
   channelSeq: 0,
-  hits: []
+  hits: [],
+  monitorPaused: false
 };
 
 const sseClients = new Set();
@@ -302,6 +303,7 @@ function persistChannelsNow() {
     fs.mkdirSync(DATA_DIR, { recursive: true });
     const body = JSON.stringify({
       channelSeq: state.channelSeq,
+      monitorPaused: Boolean(state.monitorPaused),
       channels: Array.from(state.channels.values()).map(channelRecord)
     });
     const temp = CHANNEL_FILE + ".tmp";
@@ -321,9 +323,51 @@ function schedulePersist() {
 function broadcastChannels() {
   broadcast("channels", {
     channels: Array.from(state.channels.values()).map(publicChannel),
-    hits: state.hits
+    hits: state.hits,
+    monitorPaused: Boolean(state.monitorPaused)
   });
   schedulePersist();
+}
+
+function parkChannel(channel) {
+  if (!channel || channel.status === "hit") return;
+  channel.status = "paused";
+  channel.running = false;
+  channel.busy = false;
+  if (channel.abort) {
+    channel.abort.abort();
+    channel.abort = null;
+  }
+  if (channel.timer) {
+    clearInterval(channel.timer);
+    channel.timer = null;
+  }
+}
+
+function pauseAllMonitors() {
+  state.monitorPaused = true;
+  state.channels.forEach(function (channel) {
+    if (channel.status === "hit") return;
+    if (channel.running || channel.status === "running") parkChannel(channel);
+  });
+  persistChannelsNow();
+  broadcastChannels();
+  console.log("监控已全局暂停");
+  return { monitorPaused: true };
+}
+
+function resumeAllMonitors() {
+  state.monitorPaused = false;
+  let count = 0;
+  state.channels.forEach(function (channel) {
+    if (channel.status !== "paused") return;
+    resumeChannel(channel);
+    count += 1;
+  });
+  persistChannelsNow();
+  broadcastChannels();
+  console.log("监控已全局开启，恢复 " + count + " 个通道");
+  return { monitorPaused: false, resumed: count };
 }
 
 async function loggedCall(meta, service, apiPath, data, signal) {
@@ -622,6 +666,12 @@ function setChannelInterval(channel, intervalMs) {
 
 function resumeChannel(channel) {
   if (!channel || channel.running) return channel;
+  if (state.monitorPaused) {
+    parkChannel(channel);
+    persistChannelsNow();
+    broadcastChannels();
+    return channel;
+  }
   channel.status = "running";
   channel.running = true;
   channel.lastError = "";
@@ -872,10 +922,14 @@ function startChannel(doctor, selected, intervalMs, targets) {
       abort: null
     };
     state.channels.set(channel.id, channel);
-    channel.timer = setInterval(function () {
+    if (state.monitorPaused) {
+      parkChannel(channel);
+    } else {
+      channel.timer = setInterval(function () {
+        pollChannel(channel);
+      }, intervalMs);
       pollChannel(channel);
-    }, intervalMs);
-    pollChannel(channel);
+    }
   } else {
     channel.doctor = doctor;
     channel.slots = merged;
@@ -884,7 +938,7 @@ function startChannel(doctor, selected, intervalMs, targets) {
     const pendingOrder = (channel.orders || []).some(function (item) {
       return !item.locked;
     });
-    if (channel.running) {
+    if (channel.running && !state.monitorPaused) {
       if (channel.timer) clearInterval(channel.timer);
       channel.timer = setInterval(function () {
         pollChannel(channel);
@@ -1053,7 +1107,8 @@ function snapshot() {
   return {
     pushTokenSet: configuredTokens().length > 0,
     channels: Array.from(state.channels.values()).map(publicChannel),
-    hits: state.hits
+    hits: state.hits,
+    monitorPaused: Boolean(state.monitorPaused)
   };
 }
 
@@ -1173,6 +1228,15 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, { doctor: doctor, boards: slots.buildBoards(workRaw) });
     }
 
+    if (req.method === "POST" && url.pathname === "/api/monitors/pause") {
+      return sendJson(res, 200, pauseAllMonitors());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/monitors/resume") {
+      if (!configuredTokens().length) return sendJson(res, 400, { message: "请先在 env.js 中填写推送 token" });
+      return sendJson(res, 200, resumeAllMonitors());
+    }
+
     if (req.method === "POST" && url.pathname === "/api/monitors") {
       const body = await readBody(req);
       const doctor = body.doctor || {};
@@ -1191,7 +1255,10 @@ const server = http.createServer(async function (req, res) {
       if (!selected.length) return sendJson(res, 400, { message: "请选择日期时段" });
       const targets = body.orders ? order.normalizeTargets(body.orders) : [];
       const channel = startChannel(doctor, selected, intervalMs, targets);
-      return sendJson(res, 200, { channel: publicChannel(channel) });
+      return sendJson(res, 200, {
+        channel: publicChannel(channel),
+        monitorPaused: Boolean(state.monitorPaused)
+      });
     }
 
     const monitorMatch = url.pathname.match(/^\/api\/monitors\/([^/]+)\/(stop|start|delete|interval|patient)$/);
@@ -1381,6 +1448,7 @@ function restoreChannels() {
   }
   const list = Array.isArray(data.channels) ? data.channels : [];
   let maxSeq = Number(data.channelSeq) || 0;
+  state.monitorPaused = Boolean(data.monitorPaused);
   list.forEach(function (item) {
     if (!item || !item.id || !item.doctor) return;
     const seq = Number(String(item.id).replace(/\D/g, "")) || 0;
@@ -1416,6 +1484,7 @@ function restoreChannels() {
     if (!prev || String(channel.startedAt || "") >= String(prev.startedAt || "")) newest.set(doctorId, channel);
   });
   let resumed = 0;
+  let paused = 0;
   let kept = 0;
   let held = 0;
   state.channels.forEach(function (channel) {
@@ -1435,10 +1504,22 @@ function restoreChannels() {
       channel.status = "stopped";
       return;
     }
+    if (state.monitorPaused || channel.status === "paused") {
+      parkChannel(channel);
+      paused += 1;
+      return;
+    }
     resumeChannel(channel);
     resumed += 1;
   });
-  if (resumed || kept || held) console.log("已恢复监控缓存：继续监控 " + resumed + " 个，已成功不再启动 " + kept + " 个，非库存失败不再启动 " + held + " 个");
+  if (resumed || paused || kept || held) {
+    console.log(
+      "已恢复监控缓存：继续监控 " + resumed + " 个" +
+      (state.monitorPaused || paused ? "，全局暂停保留 " + paused + " 个" : "") +
+      "，已成功不再启动 " + kept + " 个，非库存失败不再启动 " + held + " 个" +
+      (state.monitorPaused ? "（当前全局暂停）" : "")
+    );
+  }
 }
 
 restoreChannels();

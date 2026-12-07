@@ -31,7 +31,8 @@ const ui = {
   alarmToggle: document.querySelector("#alarm-toggle"),
   alarmLabel: document.querySelector("#alarm-label"),
   onlineToggle: document.querySelector("#online-toggle"),
-  onlineResults: document.querySelector("#online-results")
+  onlineResults: document.querySelector("#online-results"),
+  monitorPause: document.querySelector("#monitor-pause")
 };
 
 const page = {
@@ -59,7 +60,8 @@ const page = {
   manualTimes: {},
   anyGroups: new Set(),
   scanTimer: 0,
-  scanId: ""
+  scanId: "",
+  monitorPaused: false
 };
 
 const pendingStop = new Set();
@@ -446,9 +448,17 @@ function gearIcon() {
 
 function statusLabel(status) {
   if (status === "running") return "监控中";
+  if (status === "paused") return "已暂停";
   if (status === "hit") return "监控成功，已停止";
   if (status === "error") return "出错";
   return "已停止";
+}
+
+function paintMonitorPause() {
+  if (!ui.monitorPause) return;
+  ui.monitorPause.classList.toggle("is-paused", Boolean(page.monitorPaused));
+  ui.monitorPause.setAttribute("aria-pressed", page.monitorPaused ? "true" : "false");
+  ui.monitorPause.textContent = page.monitorPaused ? "开启监控" : "暂停监控";
 }
 
 function fillChannel(card, channel) {
@@ -584,6 +594,25 @@ function fillChannel(card, channel) {
       stop.setAttribute("data-stop", channel.id);
       card.append(stop);
     }
+  } else if (channel.status === "paused") {
+    if (stop) stop.remove();
+    if (!actions) {
+      actions = el("div", "channel-actions");
+      const remove = el("button", "danger", "删除");
+      remove.type = "button";
+      remove.setAttribute("data-delete", channel.id);
+      actions.append(remove);
+      card.append(actions);
+    } else {
+      const again = actions.querySelector("[data-start]");
+      if (again) again.remove();
+      if (!actions.querySelector("[data-delete]")) {
+        const remove = el("button", "danger", "删除");
+        remove.type = "button";
+        remove.setAttribute("data-delete", channel.id);
+        actions.append(remove);
+      }
+    }
   } else {
     if (stop) stop.remove();
     if (!actions) {
@@ -596,13 +625,18 @@ function fillChannel(card, channel) {
       remove.setAttribute("data-delete", channel.id);
       actions.append(again, remove);
       card.append(actions);
+    } else if (!actions.querySelector("[data-start]")) {
+      const again = el("button", "text-btn", "重新开启");
+      again.type = "button";
+      again.setAttribute("data-start", channel.id);
+      actions.insertBefore(again, actions.firstChild);
     }
   }
 }
 
 function stillMonitoring(channel) {
   if (!channel || channel.status === "hit") return false;
-  if (channel.status !== "running" && channel.status !== "error" && channel.status !== "stopped") return false;
+  if (channel.status !== "running" && channel.status !== "paused" && channel.status !== "error" && channel.status !== "stopped") return false;
   const orders = channel.orders || [];
   if (!orders.length) return true;
   return orders.some(function (item) {
@@ -1431,9 +1465,28 @@ function applyState(data) {
   ui.tokenState.textContent = data.pushTokenSet ? "已填写" : "未填写";
   page.channels = data.channels || [];
   page.hits = data.hits || [];
+  if (Object.prototype.hasOwnProperty.call(data, "monitorPaused")) {
+    page.monitorPaused = Boolean(data.monitorPaused);
+  }
+  paintMonitorPause();
   noteLockAlarm(page.channels);
   renderChannels();
 }
+
+ui.monitorPause.addEventListener("click", async function () {
+  const pausing = !page.monitorPaused;
+  ui.monitorPause.disabled = true;
+  try {
+    const data = await api(pausing ? "/api/monitors/pause" : "/api/monitors/resume", {});
+    page.monitorPaused = Boolean(data.monitorPaused);
+    paintMonitorPause();
+    showToast(page.monitorPaused ? "已暂停全部监控和下单" : "已开启监控", page.monitorPaused ? "" : "ok");
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    ui.monitorPause.disabled = false;
+  }
+});
 
 let alarmCtx = null;
 let alarmTimer = 0;
@@ -1594,6 +1647,10 @@ function listen() {
       return channel;
     });
     page.hits = data.hits || [];
+    if (Object.prototype.hasOwnProperty.call(data, "monitorPaused")) {
+      page.monitorPaused = Boolean(data.monitorPaused);
+      paintMonitorPause();
+    }
     noteLockAlarm(page.channels);
     renderChannels();
   });
