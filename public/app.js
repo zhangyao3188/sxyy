@@ -23,6 +23,26 @@ const ui = {
   clearAccount: document.querySelector("#clear-account"),
   loginAccount: document.querySelector("#login-account"),
   viewOrders: document.querySelector("#view-orders"),
+  viewPatients: document.querySelector("#view-patients"),
+  patientsMask: document.querySelector("#patients-mask"),
+  patientsClose: document.querySelector("#patients-close"),
+  patientsBack: document.querySelector("#patients-back"),
+  patientsAccount: document.querySelector("#patients-account"),
+  patientsList: document.querySelector("#patients-list"),
+  patientsAdd: document.querySelector("#patients-add"),
+  patientsRefresh: document.querySelector("#patients-refresh"),
+  proxyEntry: document.querySelector("#proxy-entry"),
+  boostEntry: document.querySelector("#boost-entry"),
+  proxyMask: document.querySelector("#proxy-mask"),
+  proxyClose: document.querySelector("#proxy-close"),
+  proxyForm: document.querySelector("#proxy-form"),
+  proxyEnabled: document.querySelector("#proxy-enabled"),
+  proxyTradeNo: document.querySelector("#proxy-trade-no"),
+  proxyApiKey: document.querySelector("#proxy-api-key"),
+  proxySubmit: document.querySelector("#proxy-submit"),
+  proxyRefresh: document.querySelector("#proxy-refresh"),
+  proxySummary: document.querySelector("#proxy-summary"),
+  proxyMessage: document.querySelector("#proxy-message"),
   loginMask: document.querySelector("#login-mask"),
   loginForm: document.querySelector("#login-form"),
   loginPhone: document.querySelector("#login-phone"),
@@ -103,8 +123,22 @@ const page = {
   },
   shanxiAddresses: null,
   addressGenBusy: false,
-  monitorPaused: false
+  monitorPaused: false,
+  patientQuery: "",
+  proxy: {
+    enabled: false,
+    ready: false,
+    configured: false,
+    boostEnabled: false,
+    boost: null,
+    tradeNo: "",
+    apiKeySet: false,
+    apiKeyMasked: "",
+    balance: null,
+    balanceError: ""
+  }
 };
+let boostPollTimer = null;
 
 const pendingStop = new Set();
 const pendingStart = new Set();
@@ -599,6 +633,7 @@ function fillChannel(card, channel) {
       if (success) {
         const lockedText = successSlotText(item);
         if (lockedText) main.append(el("span", "", lockedText));
+        main.append(el("span", "", "请求方式：" + requestModeText(item.proxyIp)));
       }
       if (item.blocked && item.blockReason) main.append(el("span", "", item.blockReason));
       head.append(main);
@@ -747,6 +782,7 @@ function successRows() {
         patientName: record.patientName || "",
         orderNo: record.orderNo || "",
         lockedSlot: record.lockedSlot || null,
+        proxyIp: record.proxyIp || "",
         accountId: "",
         patientId: "",
         recordId: record.id || ""
@@ -830,6 +866,11 @@ function successSlotText(order) {
   return [point.hospitalname, point.deptname, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
 }
 
+function requestModeText(proxyIp) {
+  const ip = String(proxyIp || "").trim();
+  return ip ? ("代理 " + ip) : "直连";
+}
+
 function fillSuccess(card, channel, order) {
   let header = card.querySelector("header");
   if (!header) {
@@ -867,6 +908,7 @@ function fillSuccess(card, channel, order) {
   if (accountText) main.append(el("span", "", "账号：" + accountText));
   main.append(el("span", "", "就诊人：" + (order.patientName || "")));
   if (order.orderNo) main.append(el("span", "success-time", "订单号：" + order.orderNo));
+  main.append(el("span", "", "请求方式：" + requestModeText(order.proxyIp)));
   const slotText = successSlotText(order);
   if (slotText) main.append(el("span", "", slotText));
   const monitoring = stillMonitoring(channel);
@@ -1014,6 +1056,7 @@ function renderAccountDialog(current) {
   ui.accountCurrent.replaceChildren();
   ui.accountList.replaceChildren();
   if (ui.viewOrders) ui.viewOrders.disabled = !current;
+  if (ui.viewPatients) ui.viewPatients.disabled = !current;
   if (!current) return;
   const phoneText = fullPhone(current);
   ui.accountCurrent.append(el("p", "name", phoneText || "未绑定手机号"));
@@ -1185,11 +1228,11 @@ async function refreshPatientList() {
     page.accounts = data.accounts || page.accounts;
     const current = activeAccount();
     page.patients = current ? (current.patients || []) : [];
-    const ids = new Set(page.patients.map(function (person) {
-      return String(person.userid);
+    const valid = new Set(allAccountPatients().map(function (item) {
+      return item.key;
     }));
-    Array.from(page.pickedPatients).forEach(function (id) {
-      if (!ids.has(id)) page.pickedPatients.delete(id);
+    Array.from(page.pickedPatients).forEach(function (key) {
+      if (!valid.has(key)) page.pickedPatients.delete(key);
     });
   } catch (error) {
     alert(error.message);
@@ -1199,59 +1242,189 @@ async function refreshPatientList() {
   }
 }
 
+function patientPickKey(accountId, patientId) {
+  return String(accountId || "") + "\u0001" + String(patientId || "");
+}
+
+function allAccountPatients() {
+  const rows = [];
+  (page.accounts || []).forEach(function (account) {
+    const phone = fullPhone(account) || account.phone || account.id || "";
+    (account.patients || []).forEach(function (person) {
+      if (!person || person.userid == null || person.userid === "") return;
+      rows.push({
+        key: patientPickKey(account.id, person.userid),
+        accountId: String(account.id),
+        phone: phone,
+        userid: person.userid,
+        username: person.username || "就诊人",
+        userelation: person.userelation || ""
+      });
+    });
+  });
+  return rows;
+}
+
+function selectedPatientRows() {
+  const map = new Map(allAccountPatients().map(function (item) {
+    return [item.key, item];
+  }));
+  return Array.from(page.pickedPatients).map(function (key) {
+    return map.get(key);
+  }).filter(Boolean);
+}
+
 function renderOrderBox() {
   const box = ui.orderBox;
-  if (!page.activeAccountId) {
+  const pool = allAccountPatients();
+  if (!(page.accounts || []).length) {
     box.classList.add("hidden");
     box.replaceChildren();
     return;
   }
   box.classList.remove("hidden");
   box.replaceChildren();
-  const head = el("div", "patient-head");
-  head.append(el("h3", "", "就诊人(" + page.patients.length + "个)"));
-  const actions = el("div", "patient-head-actions");
-  const addPatientBtn = el("button", "text-btn");
-  addPatientBtn.type = "button";
-  addPatientBtn.textContent = "添加";
-  addPatientBtn.addEventListener("click", openPatientDialog);
-  const refresh = el("button", "icon-btn" + (page.refreshingPatients ? " busy" : ""));
-  refresh.type = "button";
-  refresh.setAttribute("aria-label", "刷新就诊人");
-  refresh.disabled = page.refreshingPatients;
-  refresh.append(refreshIcon());
-  refresh.addEventListener("click", refreshPatientList);
-  actions.append(addPatientBtn, refresh);
-  head.append(actions);
-  box.append(head);
-  if (!page.patients.length) {
-    box.append(el("p", "empty", "这个账号还没有就诊人，可点击右上角添加"));
+
+  const bar = el("div", "patient-picker-bar");
+  bar.append(el("h3", "", "就诊人（" + page.pickedPatients.size + "）"));
+  const searchWrap = el("div", "patient-search");
+  const input = el("input", "patient-search-input");
+  input.type = "search";
+  input.placeholder = "搜姓名";
+  input.value = page.patientQuery || "";
+  input.autocomplete = "off";
+  let suggest = document.getElementById("patient-suggest-layer");
+  if (!suggest) {
+    suggest = el("div", "patient-suggest hidden");
+    suggest.id = "patient-suggest-layer";
+    document.body.append(suggest);
+  }
+  function placeSuggest() {
+    const rect = input.getBoundingClientRect();
+    const width = Math.min(260, Math.max(200, rect.width + 80), window.innerWidth - 16);
+    const spaceBelow = window.innerHeight - rect.bottom - 12;
+    const spaceAbove = rect.top - 12;
+    const preferUp = spaceBelow < 160 || spaceBelow < spaceAbove;
+    const maxHeight = Math.max(120, Math.min(320, preferUp ? spaceAbove : spaceBelow));
+    let left = rect.left;
+    if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+    suggest.style.width = width + "px";
+    suggest.style.maxHeight = maxHeight + "px";
+    suggest.style.left = left + "px";
+    if (preferUp) {
+      suggest.style.top = "auto";
+      suggest.style.bottom = (window.innerHeight - rect.top + 6) + "px";
+    } else {
+      suggest.style.bottom = "auto";
+      suggest.style.top = (rect.bottom + 6) + "px";
+    }
+  }
+  function hideSuggest() {
+    suggest.classList.add("hidden");
+  }
+  function paintSuggest() {
+    const q = String(page.patientQuery || "").trim().toLowerCase();
+    suggest.replaceChildren();
+    if (!q) {
+      hideSuggest();
+      return;
+    }
+    const matched = pool.filter(function (item) {
+      return String(item.username || "").toLowerCase().indexOf(q) >= 0;
+    }).slice(0, 30);
+    if (!matched.length) {
+      suggest.append(el("p", "empty", "无匹配"));
+      placeSuggest();
+      suggest.classList.remove("hidden");
+      return;
+    }
+    matched.forEach(function (item) {
+      const row = el("button", "patient-suggest-item" + (page.pickedPatients.has(item.key) ? " checked" : ""));
+      row.type = "button";
+      row.append(el("span", "who", item.username));
+      row.append(el("span", "meta", item.phone + (item.userelation ? " · " + item.userelation : "")));
+      row.addEventListener("mousedown", function (event) {
+        event.preventDefault();
+      });
+      row.addEventListener("click", function () {
+        if (page.pickedPatients.has(item.key)) page.pickedPatients.delete(item.key);
+        else page.pickedPatients.add(item.key);
+        page.patientQuery = "";
+        hideSuggest();
+        renderOrderBox();
+        const next = ui.orderBox.querySelector(".patient-search-input");
+        if (next) next.focus();
+      });
+      suggest.append(row);
+    });
+    placeSuggest();
+    suggest.classList.remove("hidden");
+  }
+  input.addEventListener("input", function () {
+    page.patientQuery = input.value || "";
+    paintSuggest();
+  });
+  input.addEventListener("focus", paintSuggest);
+  input.addEventListener("blur", function () {
+    setTimeout(hideSuggest, 150);
+  });
+  if (!window.__patientSuggestResizeBound) {
+    window.__patientSuggestResizeBound = true;
+    window.addEventListener("resize", function () {
+      const layer = document.getElementById("patient-suggest-layer");
+      if (!layer || layer.classList.contains("hidden")) return;
+      const active = ui.orderBox && ui.orderBox.querySelector(".patient-search-input");
+      if (!active) return;
+      const rect = active.getBoundingClientRect();
+      const width = Math.min(260, Math.max(200, rect.width + 80), window.innerWidth - 16);
+      const spaceBelow = window.innerHeight - rect.bottom - 12;
+      const spaceAbove = rect.top - 12;
+      const preferUp = spaceBelow < 160 || spaceBelow < spaceAbove;
+      const maxHeight = Math.max(120, Math.min(320, preferUp ? spaceAbove : spaceBelow));
+      let left = rect.left;
+      if (left + width > window.innerWidth - 8) left = Math.max(8, window.innerWidth - width - 8);
+      layer.style.width = width + "px";
+      layer.style.maxHeight = maxHeight + "px";
+      layer.style.left = left + "px";
+      if (preferUp) {
+        layer.style.top = "auto";
+        layer.style.bottom = (window.innerHeight - rect.top + 6) + "px";
+      } else {
+        layer.style.bottom = "auto";
+        layer.style.top = (rect.bottom + 6) + "px";
+      }
+    });
+  }
+  searchWrap.append(input);
+  bar.append(searchWrap);
+  box.append(bar);
+
+  const selected = selectedPatientRows();
+  if (!selected.length) {
+    box.append(el("p", "empty tiny", pool.length ? "输入姓名选择就诊人" : "暂无就诊人，请到账号信息中添加"));
     return;
   }
-  const people = el("div", "patient-list");
-  page.patients.forEach(function (person) {
-    const id = String(person.userid);
-    const item = el("div", "patient-item" + (page.pickedPatients.has(id) ? " checked" : ""));
-    const card = el("button", "patient-card");
-    card.type = "button";
-    card.append(el("span", "who", person.username || "就诊人"));
-    if (person.userelation) card.append(el("span", "tag", person.userelation));
-    card.addEventListener("click", function () {
-      if (page.pickedPatients.has(id)) page.pickedPatients.delete(id);
-      else page.pickedPatients.add(id);
-      item.classList.toggle("checked", page.pickedPatients.has(id));
-    });
+  const people = el("div", "patient-list compact");
+  selected.forEach(function (item) {
+    const card = el("div", "patient-item checked compact");
+    const main = el("div", "patient-card static");
+    const whoLine = el("div", "who-line");
+    whoLine.append(el("span", "who", item.username));
+    if (item.userelation) whoLine.append(el("span", "tag", item.userelation));
+    const metaLine = el("div", "meta-line");
+    metaLine.append(el("span", "phone", item.phone || ""));
+    main.append(whoLine, metaLine);
     const del = el("button", "patient-del");
     del.type = "button";
-    del.setAttribute("aria-label", "删除就诊人");
-    del.title = "删除";
+    del.title = "取消选择";
+    del.setAttribute("aria-label", "取消选择");
     del.append(patientDeleteIcon());
-    del.addEventListener("click", function (event) {
-      event.stopPropagation();
-      removeAccountPatient(person);
+    del.addEventListener("click", function () {
+      page.pickedPatients.delete(item.key);
+      renderOrderBox();
     });
-    item.append(card, del);
-    people.append(item);
+    card.append(main, del);
+    people.append(card);
   });
   box.append(people);
 }
@@ -1270,8 +1443,8 @@ function patientDeleteIcon() {
   return svg;
 }
 
-async function removeAccountPatient(person) {
-  const account = activeAccount();
+async function removeAccountPatient(person, accountOverride) {
+  const account = accountOverride || activeAccount();
   if (!account || !person || !person.userid) return;
   if (page.patientBusy) return;
   const name = person.username || "该就诊人";
@@ -1286,8 +1459,9 @@ async function removeAccountPatient(person) {
     if (result.activeId) page.activeAccountId = result.activeId;
     const current = activeAccount();
     page.patients = current ? (current.patients || []) : [];
-    page.pickedPatients.delete(String(person.userid));
+    page.pickedPatients.delete(patientPickKey(account.id, person.userid));
     renderAccountSwitch();
+    renderAccountPatientsDialog();
     if (result.hasRelation) {
       if (window.confirm("该就诊人有对应电子就诊卡，是否一并删除？")) {
         try {
@@ -1305,6 +1479,340 @@ async function removeAccountPatient(person) {
     alert(error.message || "删除失败");
   } finally {
     page.patientBusy = false;
+  }
+}
+
+function renderAccountPatientsDialog() {
+  if (!ui.patientsList) return;
+  const account = activeAccount();
+  if (!account) {
+    ui.patientsList.replaceChildren(el("p", "empty", "请先选择账号"));
+    return;
+  }
+  if (ui.patientsAccount) {
+    const count = (account.patients || []).length;
+    ui.patientsAccount.textContent = (fullPhone(account) || "账号") + "（" + count + "人）";
+  }
+  const people = account.patients || [];
+  if (!people.length) {
+    ui.patientsList.replaceChildren(el("p", "empty", "这个账号还没有就诊人"));
+    return;
+  }
+  ui.patientsList.replaceChildren();
+  people.forEach(function (person) {
+    const row = el("div", "account-patient-row");
+    const main = el("div", "account-patient-main");
+    const head = el("div", "who-line");
+    head.append(el("span", "who", person.username || "就诊人"));
+    if (person.userelation) head.append(el("span", "tag", person.userelation));
+    if (person.hasRelation) head.append(el("span", "tag soft", "电子卡"));
+    main.append(head);
+    const idText = person.idcardMasked || person.idcard || "";
+    if (idText) main.append(el("span", "meta", "身份证：" + idText));
+    const phoneText = person.phoneMasked || person.phone || "";
+    if (phoneText) main.append(el("span", "meta", "手机：" + phoneText));
+    const profile = [person.usersexname, person.birthdate].filter(Boolean).join(" · ");
+    if (profile) main.append(el("span", "meta", "资料：" + profile));
+    if (person.address) main.append(el("span", "meta", "地址：" + person.address));
+    if (person.canDeleteCount != null && !Number.isNaN(Number(person.canDeleteCount))) {
+      main.append(el("span", "meta", "本月还可删：" + person.canDeleteCount + " 次"));
+    }
+    if (person.userid) main.append(el("span", "meta dim", "ID：" + String(person.userid).slice(0, 8) + "…"));
+    const del = el("button", "order-drop", "删除");
+    del.type = "button";
+    del.addEventListener("click", function () {
+      removeAccountPatient(person, account);
+    });
+    row.append(main, del);
+    ui.patientsList.append(row);
+  });
+}
+
+function openAccountPatients() {
+  const account = activeAccount();
+  if (!account) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.add("hidden");
+  if (ui.patientsMask) ui.patientsMask.classList.remove("hidden");
+  renderAccountPatientsDialog();
+  refreshPatientList().then(function () {
+    renderAccountPatientsDialog();
+  });
+}
+
+function backToAccountFromPatients() {
+  if (ui.patientsMask) ui.patientsMask.classList.add("hidden");
+  if (!activeAccount()) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.remove("hidden");
+}
+
+function applyProxyInfo(data) {
+  const ready = Boolean(data && (data.ready || (data.tradeNo && data.apiKeySet)));
+  const enabled = data && Object.prototype.hasOwnProperty.call(data, "enabled")
+    ? Boolean(data.enabled)
+    : ready;
+  const configured = Boolean(data && data.configured != null ? data.configured : (enabled && ready));
+  page.proxy = {
+    enabled: enabled,
+    ready: ready,
+    configured: configured,
+    boostEnabled: Boolean(data && data.boostEnabled && configured),
+    boost: (data && data.boost) || null,
+    tradeNo: (data && data.tradeNo) || "",
+    apiKeySet: Boolean(data && data.apiKeySet),
+    apiKeyMasked: (data && data.apiKeyMasked) || "",
+    balance: data && data.balance != null && data.balance !== "" ? Number(data.balance) : null,
+    balanceError: (data && data.balanceError) || ""
+  };
+  if (page.proxy.balance != null && !Number.isFinite(page.proxy.balance)) page.proxy.balance = null;
+  if (ui.proxyEnabled) ui.proxyEnabled.checked = page.proxy.enabled;
+  paintProxyEntry();
+  paintProxySummary();
+  paintBoostEntry();
+  ensureBoostPoll();
+}
+
+function formatBoostTip(boost) {
+  const ready = boost && boost.ready != null ? boost.ready : 0;
+  const target = boost && boost.target != null ? boost.target : 0;
+  const warmed = boost && boost.warmed != null ? boost.warmed : 0;
+  const lines = ["放号加速中：可用 " + ready + " / 目标 " + target + "，已预热 " + warmed];
+  if (boost && boost.lastError) lines.push("异常：" + boost.lastError);
+  const items = Array.isArray(boost && boost.items) ? boost.items.slice() : [];
+  items.sort(function (a, b) {
+    return (b.leftMs || 0) - (a.leftMs || 0);
+  });
+  // 每个 IP 一行；最多展示 6 个，超出省略
+  const list = items.slice(0, 6);
+  if (!list.length) {
+    lines.push("暂无可用IP");
+  } else {
+    list.forEach(function (item) {
+      const left = item.leftMs != null ? Math.max(0, Math.ceil(Number(item.leftMs) / 1000)) : 0;
+      lines.push((item.display || "-") + "  剩" + left + "s" + (item.warmed ? "" : " 未预热"));
+    });
+    if (items.length > list.length) {
+      lines.push("…其余 " + (items.length - list.length) + " 个");
+    }
+  }
+  return lines.join("\n");
+}
+
+function paintBoostEntry() {
+  if (!ui.boostEntry) return;
+  const canUse = Boolean(page.proxy && page.proxy.configured);
+  const on = Boolean(page.proxy && page.proxy.boostEnabled && canUse);
+  ui.boostEntry.disabled = !canUse;
+  ui.boostEntry.classList.toggle("is-on", on);
+  ui.boostEntry.setAttribute("aria-pressed", on ? "true" : "false");
+  ui.boostEntry.removeAttribute("title");
+  if (!canUse) {
+    ui.boostEntry.textContent = "加速";
+    ui.boostEntry.dataset.tip = "需先开启代理IP";
+    return;
+  }
+  if (!on) {
+    ui.boostEntry.textContent = "加速";
+    ui.boostEntry.dataset.tip = "开启后预热代理池，放号时更快下单";
+    return;
+  }
+  const boost = page.proxy.boost || {};
+  const ready = boost.ready != null ? boost.ready : 0;
+  const target = boost.target != null ? boost.target : 0;
+  ui.boostEntry.textContent = "加速 " + ready + "/" + target;
+  ui.boostEntry.dataset.tip = formatBoostTip(boost);
+}
+
+function bindBoostTip() {
+  if (!ui.boostEntry || ui.boostEntry.dataset.tipBound) return;
+  ui.boostEntry.dataset.tipBound = "1";
+  let tipNode = null;
+  function hideTip() {
+    if (tipNode) {
+      tipNode.remove();
+      tipNode = null;
+    }
+  }
+  function showTip() {
+    const text = ui.boostEntry.dataset.tip || "";
+    if (!text) return;
+    hideTip();
+    tipNode = el("div", "boost-tip");
+    tipNode.textContent = text;
+    document.body.append(tipNode);
+    const rect = ui.boostEntry.getBoundingClientRect();
+    const tipRect = tipNode.getBoundingClientRect();
+    let left = rect.left;
+    let top = rect.bottom + 6;
+    if (left + tipRect.width > window.innerWidth - 8) {
+      left = Math.max(8, window.innerWidth - tipRect.width - 8);
+    }
+    if (top + tipRect.height > window.innerHeight - 8) {
+      top = Math.max(8, rect.top - tipRect.height - 6);
+    }
+    tipNode.style.left = left + "px";
+    tipNode.style.top = top + "px";
+  }
+  ui.boostEntry.addEventListener("mouseenter", showTip);
+  ui.boostEntry.addEventListener("focus", showTip);
+  ui.boostEntry.addEventListener("mouseleave", hideTip);
+  ui.boostEntry.addEventListener("blur", hideTip);
+  ui.boostEntry.addEventListener("click", hideTip);
+}
+
+function ensureBoostPoll() {
+  const need = Boolean(page.proxy && page.proxy.boostEnabled && page.proxy.configured);
+  if (!need) {
+    if (boostPollTimer) {
+      clearInterval(boostPollTimer);
+      boostPollTimer = null;
+    }
+    return;
+  }
+  if (boostPollTimer) return;
+  boostPollTimer = setInterval(function () {
+    refreshBoostStatus().catch(function () {});
+  }, 3000);
+}
+
+async function refreshBoostStatus() {
+  const data = await api("/api/proxy/boost");
+  applyProxyInfo(Object.assign({}, page.proxy, data));
+  return data;
+}
+
+async function toggleBoostMode() {
+  if (!(page.proxy && page.proxy.configured)) {
+    showToast("请先开启并配置代理IP", "warn");
+    return;
+  }
+  const next = !(page.proxy && page.proxy.boostEnabled);
+  try {
+    const data = await api("/api/proxy/boost", { enabled: next });
+    applyProxyInfo(data);
+    showToast(next ? "放号加速已开启，正在预热代理池" : "放号加速已关闭", "ok");
+  } catch (error) {
+    showToast(error.message || "切换失败", "warn");
+  }
+}
+
+function formatProxyBalance(balance) {
+  const n = Number(balance);
+  if (!Number.isFinite(n)) return "";
+  if (n >= 10000) {
+    const text = (n / 10000).toFixed(n % 10000 === 0 ? 0 : 1);
+    return text.replace(/\.0$/, "") + "万";
+  }
+  return String(Math.round(n));
+}
+
+function paintProxyEntry() {
+  if (!ui.proxyEntry) return;
+  const active = Boolean(page.proxy && page.proxy.configured);
+  const ready = Boolean(page.proxy && page.proxy.ready);
+  ui.proxyEntry.classList.toggle("is-on", active);
+  ui.proxyEntry.classList.toggle("is-off", ready && !active);
+  if (!ready) {
+    ui.proxyEntry.textContent = "代理";
+    ui.proxyEntry.title = "代理IP未配置";
+    return;
+  }
+  if (!active) {
+    ui.proxyEntry.textContent = "代理·关";
+    ui.proxyEntry.title = "代理已关闭，下单直连";
+    return;
+  }
+  if (page.proxy.balance != null) {
+    const bal = formatProxyBalance(page.proxy.balance);
+    ui.proxyEntry.textContent = "代理·余" + bal;
+    ui.proxyEntry.title = "代理已开启，IP余量 " + page.proxy.balance;
+  } else {
+    ui.proxyEntry.textContent = "代理·开";
+    ui.proxyEntry.title = "代理已开启";
+  }
+}
+
+function paintProxySummary() {
+  if (!ui.proxySummary) return;
+  ui.proxySummary.replaceChildren();
+  if (!(page.proxy && page.proxy.ready)) {
+    ui.proxySummary.classList.add("hidden");
+    return;
+  }
+  ui.proxySummary.classList.remove("hidden");
+  ui.proxySummary.append(el("div", "line", "状态：" + (page.proxy.enabled ? "已开启" : "已关闭（下单直连）")));
+  ui.proxySummary.append(el("div", "line", "业务编号：" + (page.proxy.tradeNo || "-")));
+  ui.proxySummary.append(el("div", "line", "API Key：" + (page.proxy.apiKeyMasked || "已保存")));
+  if (page.proxy.balance != null) {
+    ui.proxySummary.append(el("div", "line balance", "IP余量：" + page.proxy.balance));
+  } else if (page.proxy.balanceError) {
+    ui.proxySummary.append(el("div", "line warn", "余量：" + page.proxy.balanceError));
+  } else {
+    ui.proxySummary.append(el("div", "line", "IP余量：查询中…"));
+  }
+}
+
+async function refreshProxyBalance() {
+  if (!(page.proxy && page.proxy.ready)) return null;
+  try {
+    const data = await api("/api/proxy/balance");
+    applyProxyInfo(Object.assign({}, page.proxy, {
+      ready: true,
+      enabled: page.proxy.enabled,
+      configured: page.proxy.enabled,
+      balance: data.balance,
+      balanceError: "",
+      tradeNo: data.tradeNo || page.proxy.tradeNo,
+      apiKeyMasked: data.apiKeyMasked || page.proxy.apiKeyMasked,
+      apiKeySet: true
+    }));
+    return data;
+  } catch (error) {
+    page.proxy.balanceError = error.message || "余额查询失败";
+    paintProxyEntry();
+    paintProxySummary();
+    throw error;
+  }
+}
+
+function openProxyDialog() {
+  if (!ui.proxyMask) return;
+  if (ui.proxyEnabled) ui.proxyEnabled.checked = Boolean(page.proxy && page.proxy.enabled);
+  if (ui.proxyTradeNo) ui.proxyTradeNo.value = (page.proxy && page.proxy.tradeNo) || "";
+  if (ui.proxyApiKey) {
+    ui.proxyApiKey.value = (page.proxy && page.proxy.apiKeyMasked) || "";
+    ui.proxyApiKey.dataset.masked = (page.proxy && page.proxy.apiKeyMasked) || "";
+    ui.proxyApiKey.placeholder = page.proxy && page.proxy.apiKeySet ? "已保存，修改请直接覆盖" : "API Key";
+  }
+  paintProxySummary();
+  if (ui.proxyMessage) {
+    if (page.proxy && page.proxy.configured) {
+      ui.proxyMessage.textContent = "代理已开启，下单将优先走代理";
+    } else if (page.proxy && page.proxy.ready) {
+      ui.proxyMessage.textContent = "代理已关闭，下单直连（凭证仍保留）";
+    } else {
+      ui.proxyMessage.textContent = "未配置时下单直连";
+    }
+  }
+  ui.proxyMask.classList.remove("hidden");
+  if (page.proxy && page.proxy.ready) {
+    refreshProxyBalance().catch(function (error) {
+      if (ui.proxyMessage) ui.proxyMessage.textContent = error.message || "余量查询失败";
+    });
+  }
+}
+
+async function loadProxyConfig() {
+  try {
+    const data = await api("/api/proxy/config");
+    applyProxyInfo(data);
+  } catch (error) {
+    paintProxyEntry();
   }
 }
 
@@ -1615,6 +2123,95 @@ ui.loginAccount.addEventListener("click", openLogin);
 
 if (ui.viewOrders) {
   ui.viewOrders.addEventListener("click", openOrders);
+}
+
+if (ui.viewPatients) {
+  ui.viewPatients.addEventListener("click", openAccountPatients);
+}
+
+if (ui.patientsClose) {
+  ui.patientsClose.addEventListener("click", function () {
+    ui.patientsMask.classList.add("hidden");
+  });
+}
+
+if (ui.patientsBack) {
+  ui.patientsBack.addEventListener("click", backToAccountFromPatients);
+}
+
+if (ui.patientsAdd) {
+  ui.patientsAdd.addEventListener("click", function () {
+    if (ui.patientsMask) ui.patientsMask.classList.add("hidden");
+    openPatientDialog();
+  });
+}
+
+if (ui.patientsRefresh) {
+  ui.patientsRefresh.addEventListener("click", function () {
+    refreshPatientList().then(function () {
+      renderAccountPatientsDialog();
+    });
+  });
+}
+
+if (ui.proxyEntry) {
+  ui.proxyEntry.addEventListener("click", openProxyDialog);
+}
+
+if (ui.boostEntry) {
+  bindBoostTip();
+  ui.boostEntry.addEventListener("click", function () {
+    toggleBoostMode();
+  });
+}
+
+if (ui.proxyClose) {
+  ui.proxyClose.addEventListener("click", function () {
+    ui.proxyMask.classList.add("hidden");
+  });
+}
+
+if (ui.proxyRefresh) {
+  ui.proxyRefresh.addEventListener("click", function () {
+    refreshProxyBalance().then(function () {
+      if (ui.proxyMessage) ui.proxyMessage.textContent = "余量已更新";
+    }).catch(function (error) {
+      if (ui.proxyMessage) ui.proxyMessage.textContent = error.message || "余量查询失败";
+    });
+  });
+}
+
+if (ui.proxyForm) {
+  ui.proxyForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    if (ui.proxySubmit) ui.proxySubmit.disabled = true;
+    try {
+      const enabled = ui.proxyEnabled ? Boolean(ui.proxyEnabled.checked) : false;
+      const tradeNo = ui.proxyTradeNo ? String(ui.proxyTradeNo.value || "").trim() : "";
+      const typedKey = ui.proxyApiKey ? String(ui.proxyApiKey.value || "").trim() : "";
+      const masked = (ui.proxyApiKey && ui.proxyApiKey.dataset.masked) || (page.proxy && page.proxy.apiKeyMasked) || "";
+      const keepKey = Boolean(page.proxy && page.proxy.apiKeySet);
+      if (enabled && !tradeNo) throw new Error("开启代理时请填写业务编号");
+      if (enabled && !typedKey && !keepKey) throw new Error("开启代理时请填写 API Key");
+      const body = {
+        tradeNo: tradeNo,
+        enabled: enabled
+      };
+      if (typedKey && typedKey !== masked) body.apiKey = typedKey;
+      const data = await api("/api/proxy/config", body);
+      applyProxyInfo(data);
+      if (ui.proxyMessage) ui.proxyMessage.textContent = "已保存";
+      showToast(
+        page.proxy.configured ? "代理已开启" : (page.proxy.ready ? "代理已关闭" : "已清空业务编号"),
+        "ok"
+      );
+      ui.proxyMask.classList.add("hidden");
+    } catch (error) {
+      if (ui.proxyMessage) ui.proxyMessage.textContent = error.message || "保存失败";
+    } finally {
+      if (ui.proxySubmit) ui.proxySubmit.disabled = false;
+    }
+  });
 }
 
 ui.loginClose.addEventListener("click", function () {
@@ -2143,17 +2740,22 @@ ui.start.addEventListener("click", async function () {
       slots: selected,
       intervalSeconds: Number(ui.interval.value) || 1
     };
-    if (page.activeAccountId) {
-      const patients = page.patients.filter(function (person) {
-        return page.pickedPatients.has(String(person.userid));
-      });
-      if (!patients.length) throw new Error("请选择就诊人");
+    const picked = selectedPatientRows();
+    if (picked.length) {
       const points = periodPoints(selected);
       payload.orders = {
-        accountId: page.activeAccountId,
-        patients: patients,
+        patients: picked.map(function (item) {
+          return {
+            accountId: item.accountId,
+            userid: item.userid,
+            username: item.username,
+            userelation: item.userelation
+          };
+        }),
         points: points
       };
+    } else if ((page.accounts || []).length) {
+      throw new Error("请选择就诊人");
     }
     const result = await api("/api/monitors", payload);
     const newChannel = result && result.channel;
@@ -2425,9 +3027,15 @@ function applyState(data) {
   if (Object.prototype.hasOwnProperty.call(data, "monitorPaused")) {
     page.monitorPaused = Boolean(data.monitorPaused);
   }
+  if (data.proxy) applyProxyInfo(data.proxy);
+  else paintProxyEntry();
   paintMonitorPause();
   noteLockAlarm(page.channels);
   renderChannels();
+  renderOrderBox();
+  if (page.proxy && page.proxy.ready && page.proxy.balance == null) {
+    refreshProxyBalance().catch(function () {});
+  }
 }
 
 ui.monitorPause.addEventListener("click", async function () {
@@ -2629,6 +3237,7 @@ function bootApp() {
   loadAccounts().catch(function (error) {
     ui.loginAccount.textContent = error.message;
   });
+  loadProxyConfig();
   api("/api/state").then(function (data) {
     applyState(data);
     listen();

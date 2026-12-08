@@ -32,6 +32,8 @@
     </form>
     <div class="account-box">
       <button id="monitor-pause" class="monitor-pause" type="button" aria-pressed="false">暂停监控</button>
+      <button id="proxy-entry" class="account-link top-proxy" type="button">代理IP</button>
+      <button id="boost-entry" class="account-link top-boost" type="button" aria-pressed="false" title="需先开启代理IP">放号加速</button>
       <button id="alarm-toggle" class="alarm-toggle" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.2 7.2a7 7 0 010 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span id="alarm-label">播放</span>
@@ -56,10 +58,55 @@
         <div class="account-toolbar">
           <button id="online-toggle" class="account-link" type="button">验证在线</button>
           <button id="view-orders" class="account-link" type="button">查看订单</button>
+          <button id="view-patients" class="account-link" type="button">就诊人信息</button>
           <button id="login-account" class="account-link" type="button">添加账号</button>
           <button id="clear-account" class="account-link account-clear" type="button">清除当前账号</button>
         </div>
       </div>
+    </div>
+  </div>
+  <div id="patients-mask" class="dialog-mask hidden">
+    <div class="dialog dialog-wide" role="dialog" aria-labelledby="patients-title">
+      <div class="panel-head">
+        <h2 id="patients-title">就诊人信息</h2>
+        <button id="patients-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <p id="patients-account" class="dialog-subject"></p>
+      <div class="patients-toolbar">
+        <button id="patients-back" class="text-btn" type="button">返回账号</button>
+        <button id="patients-add" class="text-btn" type="button">添加就诊人</button>
+        <button id="patients-refresh" class="text-btn" type="button">刷新</button>
+      </div>
+      <div id="patients-list" class="account-patients-list"></div>
+    </div>
+  </div>
+  <div id="proxy-mask" class="dialog-mask hidden">
+    <div class="dialog" role="dialog" aria-labelledby="proxy-title">
+      <div class="panel-head">
+        <h2 id="proxy-title">代理IP配置</h2>
+        <button id="proxy-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <p class="dialog-subject">巨量IP（白名单无账密）。关闭后下单直连；开启后可搭配顶部「放号加速」预热代理池。失败自动回退直连。</p>
+      <div id="proxy-summary" class="proxy-summary hidden"></div>
+      <form id="proxy-form" class="login-form" autocomplete="off">
+        <label class="proxy-enable-row" for="proxy-enabled">
+          <span>启用代理</span>
+          <input id="proxy-enabled" name="enabled" type="checkbox">
+        </label>
+        <label for="proxy-trade-no">业务编号</label>
+        <input id="proxy-trade-no" name="tradeNo" type="text" placeholder="trade_no">
+        <label for="proxy-api-key">API Key</label>
+        <input id="proxy-api-key" name="apiKey" type="text" autocomplete="off" placeholder="留空则保留原 Key">
+        <div class="proxy-actions">
+          <button id="proxy-refresh" class="text-btn" type="button">刷新余量</button>
+          <button id="proxy-submit" type="submit">保存</button>
+        </div>
+      </form>
+      <p id="proxy-message" class="login-message" aria-live="polite"></p>
     </div>
   </div>
   <div id="interval-mask" class="dialog-mask hidden">

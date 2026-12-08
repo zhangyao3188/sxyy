@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
 const { callApi } = require("./uhapi");
+const proxy = require("./proxy");
 
 const DATA_DIR = path.join(__dirname, "data");
 const ACCOUNT_FILE = path.join(DATA_DIR, "order-accounts.json");
@@ -122,11 +123,27 @@ function normalizePhone(value) {
   return String(value || "").trim().replace(/\s+/g, "");
 }
 
+function maskIdCard(value) {
+  const text = String(value || "").trim().toUpperCase();
+  if (text.length < 8) return text ? "********" : "";
+  return text.slice(0, 4) + "**********" + text.slice(-4);
+}
+
 function publicPatient(person) {
+  const idcard = String(person.idcard || "").trim();
+  const phone = normalizePhone(person.phone);
   return {
     userid: person.userid,
     username: person.username || "",
     userelation: person.userelation || "",
+    idcard: idcard,
+    idcardMasked: maskIdCard(idcard),
+    phone: phone,
+    phoneMasked: maskPhone(phone),
+    usersexname: person.usersexname || "",
+    birthdate: person.birthdate || "",
+    address: person.address || "",
+    hasRelation: Boolean(person.hasRelation),
     canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null
   };
 }
@@ -268,10 +285,30 @@ function asPeople(record) {
   const value = payloadOf(record);
   const list = Array.isArray(value) ? value : (value && (value.list || value.result || value.rows)) || [];
   return list.map(function (person) {
+    const idcard = String(
+      person.idcard || person.idno || person.cardno || person.identitycard || person.certno || ""
+    ).trim().toUpperCase();
+    const phone = normalizePhone(
+      person.phone || person.mobile || person.tel || person.userphone || person.linkphone || ""
+    );
+    const sexName = String(
+      person.usersexname || person.sexname || person.sex || ""
+    ).trim();
+    const birthdate = String(
+      person.birthdate || person.birthday || person.userbirthday || ""
+    ).trim();
+    const address = String(
+      person.address || person.admitaddress || person.liveaddress || person.detailaddress || ""
+    ).trim();
     return {
       userid: person.userid || person.id || "",
       username: person.username || person.name || "",
-      userelation: person.userelation || "",
+      userelation: person.userelation || person.relation || "",
+      idcard: idcard,
+      phone: phone,
+      usersexname: sexName === "1" ? "男" : (sexName === "2" ? "女" : sexName),
+      birthdate: birthdate,
+      address: address,
       canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
       hasRelation: Boolean(person.hasRelation)
     };
@@ -887,15 +924,6 @@ function cleanPoint(point) {
 
 function normalizeTargets(input) {
   if (!input) return [];
-  const account = findAccount(input.accountId);
-  if (!account) throw new Error("请先登录下单账号");
-  const patients = (Array.isArray(input.patients) ? input.patients : []).map(function (person) {
-    const known = (account.patients || []).find(function (item) {
-      return String(item.userid) === String(person.userid);
-    });
-    if (!known) return null;
-    return { userid: known.userid, username: known.username, userelation: known.userelation || "" };
-  }).filter(Boolean);
   const points = [];
   const seen = new Set();
   (Array.isArray(input.points) ? input.points : []).forEach(function (point) {
@@ -906,9 +934,47 @@ function normalizeTargets(input) {
     seen.add(key);
     points.push(clean);
   });
-  if (!patients.length) throw new Error("请选择就诊人");
   if (!points.length) throw new Error("请选择具体号点");
+
+  const rawPatients = Array.isArray(input.patients) ? input.patients : [];
+  const multi = rawPatients.some(function (person) {
+    return person && person.accountId;
+  });
+  let patients = [];
+  if (multi) {
+    patients = rawPatients.map(function (person) {
+      const account = findAccount(person.accountId);
+      if (!account) return null;
+      const known = (account.patients || []).find(function (item) {
+        return String(item.userid) === String(person.userid || person.patientId);
+      });
+      if (!known) return null;
+      return {
+        account: account,
+        userid: known.userid,
+        username: known.username,
+        userelation: known.userelation || ""
+      };
+    }).filter(Boolean);
+  } else {
+    const account = findAccount(input.accountId);
+    if (!account) throw new Error("请先登录下单账号");
+    patients = rawPatients.map(function (person) {
+      const known = (account.patients || []).find(function (item) {
+        return String(item.userid) === String(person.userid || person.patientId);
+      });
+      if (!known) return null;
+      return {
+        account: account,
+        userid: known.userid,
+        username: known.username,
+        userelation: known.userelation || ""
+      };
+    }).filter(Boolean);
+  }
+  if (!patients.length) throw new Error("请选择就诊人");
   return patients.map(function (person) {
+    const account = person.account;
     return {
       accountId: String(account.id),
       accountName: accountPhone(account) || account.phone || account.nickname || "账号",
@@ -921,7 +987,8 @@ function normalizeTargets(input) {
       blocked: false,
       blockReason: "",
       hold: false,
-      attempts: []
+      attempts: [],
+      proxyIp: ""
     };
   });
 }
@@ -1093,7 +1160,8 @@ function attemptText(attempt, index) {
   return "第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || "");
 }
 
-async function ensureOnce(account, person, point, signal, flow) {
+async function ensureOnce(account, person, point, signal, flow, options) {
+  options = options || {};
   const type = await treatType(account.ticket);
   const body = {
     hospitaluid: point.hospitaluid,
@@ -1111,15 +1179,40 @@ async function ensureOnce(account, person, point, signal, flow) {
   delete body.code;
   const target = [person.patientName, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
   const reqBrief = "resid=" + body.resid + " workid=" + body.workid + " treattype=" + body.treattype + (point.periodOnly ? " 按时段" : "");
-  if (flow) flow.push(orderFlowLine("调用下单接口：" + target + "；" + reqBrief));
+  const proxyUrl = options.proxyUrl || "";
+  const proxyIp = options.proxyIp || "";
+  const dispatcher = options.dispatcher || null;
+  if (flow) {
+    flow.push(orderFlowLine(
+      "调用下单接口：" + target + "；" + reqBrief +
+      (proxyIp ? "；代理 " + proxyIp : "；直连")
+    ));
+  }
   try {
-    const record = await callApi("patient", "order/ensure", body, signal, { ticket: account.ticket });
+    const record = await callApi("patient", "order/ensure", body, signal, {
+      ticket: account.ticket,
+      proxyUrl: proxyUrl,
+      dispatcher: dispatcher,
+      proxyFallback: true,
+      onProxyFallback: function (error) {
+        if (flow) {
+          flow.push(orderFlowLine(
+            "下单代理失败，回退直连：" + ((error && error.message) || "未知错误")
+          ));
+        }
+      }
+    });
     const data = payloadOf(record) || {};
     const info = data.orderinfo || data;
     if (info && (info.orderid || info.orderno || data.orderinfo)) {
       const orderNo = (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
-      if (flow) flow.push(orderFlowLine("下单结果：成功 " + orderNo));
-      return orderNo;
+      const usedProxyIp = record.proxy ? proxyIp : "";
+      if (flow) {
+        flow.push(orderFlowLine(
+          "下单结果：成功 " + orderNo + (usedProxyIp ? "；代理 " + usedProxyIp : (proxyIp ? "；已回退直连" : ""))
+        ));
+      }
+      return { orderNo: orderNo, proxyIp: usedProxyIp };
     }
     const error = new Error((data && data.msg) || "锁号没有返回订单");
     error.captcha = isCaptchaSignal(error.message, data);
@@ -1147,7 +1240,8 @@ function stampNow() {
   return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds()) + "." + pad(date.getMilliseconds(), 3);
 }
 
-async function lockPerson(channel, person, point, signal, flow) {
+async function lockPerson(channel, person, point, signal, flow, options) {
+  options = options || {};
   const attempts = [];
   let account = await accountTicket(person.accountId);
   let refreshed = false;
@@ -1159,15 +1253,25 @@ async function lockPerson(channel, person, point, signal, flow) {
     let requestedAt = "";
     try {
       requestedAt = stampNow();
-      const orderNo = await ensureOnce(account, person, point, signal, flow);
+      const result = await ensureOnce(account, person, point, signal, flow, options);
+      const orderNo = result && result.orderNo != null ? result.orderNo : result;
+      const usedProxyIp = (result && result.proxyIp) || "";
       if (!personQueued(channel, person)) {
         if (!channel.orders) channel.orders = [];
         channel.orders.push(person);
       }
-      attempts.push({ ok: true, message: "锁号成功 " + orderNo, at: new Date().toISOString(), requestedAt: requestedAt });
+      attempts.push({
+        ok: true,
+        message: "锁号成功 " + orderNo + " " + (usedProxyIp ? "代理 " + usedProxyIp : "直连"),
+        at: new Date().toISOString(),
+        requestedAt: requestedAt,
+        proxyIp: usedProxyIp
+      });
       person.locked = true;
       person.orderNo = String(orderNo);
       person.lockedAt = new Date().toISOString();
+      person.proxyIp = usedProxyIp;
+      person.requestMode = usedProxyIp ? ("代理 " + usedProxyIp) : "直连";
       person.lockedSlot = {
         hospitalname: point.hospitalname || "",
         deptname: point.deptname || "",
@@ -1278,6 +1382,16 @@ async function lockOpened(channel, opened, helpers) {
     const account = findAccount(person.accountId);
     return account && !account.scanExpired;
   }) || orders[0];
+  // 拉号位固定直连（省时）；下单代理从预热池/现场提取
+  if (proxy.publicConfig().configured) {
+    const boost = proxy.publicBoost();
+    flow.push(orderFlowLine(
+      "拉取号位：直连" +
+      (boost && boost.enabled
+        ? "；放号加速池 ready=" + boost.ready + "/" + boost.target + " warmed=" + boost.warmed
+        : "")
+    ));
+  }
   try {
     available = await withTicket(ticketPerson.accountId, async function (account) {
       const found = [];
@@ -1288,7 +1402,9 @@ async function lockOpened(channel, opened, helpers) {
           continue;
         }
         try {
-          const record = await callApi("patient", "app/doctorwork/queryResourceList", { workuid: work.workId }, signal, { ticket: account.ticket });
+          const record = await callApi("patient", "app/doctorwork/queryResourceList", { workuid: work.workId }, signal, {
+            ticket: account.ticket
+          });
           const list = asResources(record);
           list.forEach(function (item) {
             found.push({ work: work, item: item });
@@ -1299,7 +1415,7 @@ async function lockOpened(channel, opened, helpers) {
           const detail = list.slice(0, 20).map(resourceBrief).join("、");
           flow.push(orderFlowLine(
             "拉取号位列表 workuid=" + work.workId + "：" +
-            "成功；共 " + list.length + " 个，可约 " + freeCount + " 个" +
+            "成功；共 " + list.length + " 个，可约 " + freeCount + " 个；直连" +
             (detail ? "；明细：" + detail + (list.length > 20 ? "…" : "") : "")
           ));
         } catch (error) {
@@ -1431,9 +1547,31 @@ async function lockOpened(channel, opened, helpers) {
       attempts: [],
       lastPoint: null,
       secured: false,
-      relock: Boolean(person.locked)
+      relock: Boolean(person.locked),
+      proxy: null
     });
   });
+  let orderAllocRelease = null;
+  if (racers.length) {
+    const orderAlloc = await proxy.allocate(racers.length);
+    const orderProxies = orderAlloc.proxies || [];
+    orderAllocRelease = typeof orderAlloc.release === "function" ? orderAlloc.release : null;
+    if (proxy.publicConfig().configured) {
+      const got = orderProxies.filter(Boolean).length;
+      flow.push(orderFlowLine(
+        (orderAlloc.fromPool ? "预热池取下单代理" : "批量提取下单代理") +
+        "：需要 " + racers.length + " 个，成功 " + got + " 个" +
+        (got
+          ? "：" + orderProxies.filter(Boolean).map(function (item) {
+            return item.display + (item.warmed ? "(已预热)" : "");
+          }).join("、")
+          : ("（将直连或回退直连）" + (orderAlloc.error ? "；原因：" + orderAlloc.error : "")))
+      ));
+    }
+    racers.forEach(function (racer, index) {
+      racer.proxy = orderProxies[index] || null;
+    });
+  }
   if (skipNotes.length) flow.push(orderFlowLine("就诊人筛选：" + skipNotes.join("；")));
   flow.push(orderFlowLine(
     "下单候选：" + (racers.length
@@ -1466,6 +1604,7 @@ async function lockOpened(channel, opened, helpers) {
     return sum + racer.periods.length;
   }, 0) + 1;
   let skipEmptyBatch = false;
+  try {
   while (active.length && channel.running && guard > 0) {
     active = active.filter(function (racer) {
       return personQueued(channel, racer.person);
@@ -1534,7 +1673,12 @@ async function lockOpened(channel, opened, helpers) {
       }).join("；")
     ));
     await Promise.all(batch.map(function (job) {
-      return lockPerson(channel, job.racer.person, job.point, signal, flow).then(function (attempts) {
+      const proxyOpt = job.racer.proxy || null;
+      return lockPerson(channel, job.racer.person, job.point, signal, flow, {
+        proxyUrl: proxyOpt ? proxyOpt.url : "",
+        proxyIp: proxyOpt ? proxyOpt.display : "",
+        dispatcher: proxyOpt && proxyOpt.agent ? proxyOpt.agent : null
+      }).then(function (attempts) {
         const label = [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ");
         attempts.forEach(function (item) {
           item.message = label + " " + (item.message || "");
@@ -1550,55 +1694,64 @@ async function lockOpened(channel, opened, helpers) {
       return !racer.secured && !racer.person.blocked && racer.cursor < racer.periods.length;
     });
   }
-  if (!racers.length && !skipEmptyBatch) {
-    flow.push(orderFlowLine("未发出下单请求：没有可参与下单的就诊人"));
-  }
-  const results = racers.filter(function (racer) {
-    return racer.attempts.length;
-  }).map(function (racer) {
-    const point = racer.lastPoint || {};
-    const record = {
-      id: crypto.randomBytes(8).toString("hex"),
-      at: helpers.detectedAt,
-      accountName: racer.person.accountName,
-      patientName: racer.person.patientName,
-      doctorName: doctorName,
-      pictureurl: (channel.doctor && channel.doctor.pictureurl) || "",
-      hospitalname: point.hospitalname || "",
-      deptname: point.deptname || "",
-      workdate: point.workdate || "",
-      periodname: point.periodname || "",
-      starttime: point.starttime || "",
-      attempts: racer.attempts,
-      success: racer.attempts.some(function (item) { return item.ok; })
+    if (!racers.length && !skipEmptyBatch) {
+      flow.push(orderFlowLine("未发出下单请求：没有可参与下单的就诊人"));
+    }
+    const results = racers.filter(function (racer) {
+      return racer.attempts.length;
+    }).map(function (racer) {
+      const point = racer.lastPoint || {};
+      const usedProxy = (racer.person.proxyIp || "") || ((racer.attempts || []).find(function (item) {
+        return item && item.ok && item.proxyIp;
+      }) || {}).proxyIp || "";
+      const record = {
+        id: crypto.randomBytes(8).toString("hex"),
+        at: helpers.detectedAt,
+        accountName: racer.person.accountName,
+        patientName: racer.person.patientName,
+        doctorName: doctorName,
+        pictureurl: (channel.doctor && channel.doctor.pictureurl) || "",
+        hospitalname: point.hospitalname || "",
+        deptname: point.deptname || "",
+        workdate: point.workdate || "",
+        periodname: point.periodname || "",
+        starttime: point.starttime || "",
+        proxyIp: usedProxy,
+        attempts: racer.attempts,
+        success: racer.attempts.some(function (item) { return item.ok; })
+      };
+      appendRecord(record);
+      return record;
+    });
+    const done = lockStop(orders);
+    const successCount = results.filter(function (item) {
+      return item.success;
+    }).length;
+    flow.push(orderFlowLine(
+      "结束下单流程：" +
+      (orderAt ? "已触发下单" : "未发出下单请求") +
+      "；结果 " + results.length + " 笔(成功 " + successCount + ")" +
+      (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；监控目标已结束") : "；继续监控（含已锁号续抢）")
+    ));
+    writeOrderFlow(flow);
+    return {
+      handled: true,
+      stop: done.stop,
+      blocked: done.blocked,
+      openKey: openKey,
+      orderAt: orderAt,
+      cooldownOnly: false,
+      rescan: rescan || orders.some(function (person) {
+        const account = findAccount(person.accountId);
+        return Boolean(account && account.scanExpired);
+      }),
+      results: results
     };
-    appendRecord(record);
-    return record;
-  });
-  const done = lockStop(orders);
-  const successCount = results.filter(function (item) {
-    return item.success;
-  }).length;
-  flow.push(orderFlowLine(
-    "结束下单流程：" +
-    (orderAt ? "已触发下单" : "未发出下单请求") +
-    "；结果 " + results.length + " 笔(成功 " + successCount + ")" +
-    (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；监控目标已结束") : "；继续监控（含已锁号续抢）")
-  ));
-  writeOrderFlow(flow);
-  return {
-    handled: true,
-    stop: done.stop,
-    blocked: done.blocked,
-    openKey: openKey,
-    orderAt: orderAt,
-    cooldownOnly: false,
-    rescan: rescan || orders.some(function (person) {
-      const account = findAccount(person.accountId);
-      return Boolean(account && account.scanExpired);
-    }),
-    results: results
-  };
+  } finally {
+    if (typeof orderAllocRelease === "function") {
+      try { orderAllocRelease(); } catch (error) {}
+    }
+  }
 }
 
 function lockedMoment(order) {
@@ -1625,6 +1778,8 @@ function publicOrder(order) {
     patientId: order.patientId || "",
     patientName: order.patientName || "",
     userelation: order.userelation || "",
+    proxyIp: order.proxyIp || "",
+    requestMode: order.proxyIp ? ("代理 " + order.proxyIp) : "直连",
     locked: locked,
     lockedAt: lockedAt,
     cooldownLeftMs: cooldownLeftMs,
@@ -1732,6 +1887,8 @@ function listSuccessLocks() {
       patientName: item.patientName || "",
       doctorName: item.doctorName || "",
       pictureurl: item.pictureurl || "",
+      proxyIp: item.proxyIp || "",
+      requestMode: item.proxyIp ? ("代理 " + item.proxyIp) : "直连",
       orderNo: extractOrderNo(item.attempts),
       lockedSlot: {
         hospitalname: item.hospitalname || "",

@@ -4,6 +4,7 @@ const path = require("path");
 const { callApi } = require("./uhapi");
 const slots = require("./slots");
 const order = require("./order");
+const proxy = require("./proxy");
 const auth = require("./auth");
 let env = require("./env");
 const PORT = Number(process.env.PORT) || 13138;
@@ -1145,6 +1146,7 @@ async function pushMonitorOutcome(doctor, opened, detectedAt, outcome) {
     lines.push("下单结果");
     records.forEach(function (item) {
       lines.push([item.patientName, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" "));
+      lines.push("请求方式：" + (item.proxyIp ? ("代理 " + item.proxyIp) : "直连"));
       (item.attempts || []).forEach(function (attempt, index) {
         lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || ""));
       });
@@ -1163,13 +1165,26 @@ async function pushMonitorOutcome(doctor, opened, detectedAt, outcome) {
   );
 }
 
+function monitorProxyDemand() {
+  let count = 0;
+  state.channels.forEach(function (channel) {
+    if (!(channel && (channel.running || channel.status === "running"))) return;
+    (channel.orders || []).forEach(function (person) {
+      if (!person || person.blocked) return;
+      count += 1;
+    });
+  });
+  return count;
+}
+
 function snapshot() {
   return {
     pushTokenSet: configuredTokens().length > 0,
     channels: Array.from(state.channels.values()).map(publicChannel),
     hits: state.hits,
     lockRecords: order.listSuccessLocks(),
-    monitorPaused: Boolean(state.monitorPaused)
+    monitorPaused: Boolean(state.monitorPaused),
+    proxy: proxy.publicConfig()
   };
 }
 
@@ -1296,6 +1311,77 @@ const server = http.createServer(async function (req, res) {
     if (req.method === "POST" && url.pathname === "/api/monitors/resume") {
       if (!configuredTokens().length) return sendJson(res, 400, { message: "请先在 env.js 中填写推送 token" });
       return sendJson(res, 200, resumeAllMonitors());
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/proxy/config") {
+      const info = proxy.publicConfig();
+      let balance = null;
+      let balanceError = "";
+      if (info.ready) {
+        try {
+          const bal = await proxy.fetchBalance();
+          balance = bal.balance;
+        } catch (error) {
+          balanceError = (error && error.message) || "余额查询失败";
+        }
+      }
+      return sendJson(res, 200, Object.assign({}, info, {
+        balance: balance,
+        balanceError: balanceError
+      }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/proxy/balance") {
+      try {
+        const bal = await proxy.fetchBalance();
+        return sendJson(res, 200, bal);
+      } catch (error) {
+        const status = error && error.status ? error.status : 400;
+        return sendJson(res, status, { message: (error && error.message) || "余额查询失败" });
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/proxy/config") {
+      const body = await readBody(req);
+      const patch = {
+        tradeNo: body && (body.tradeNo || body.trade_no),
+        apiKey: body && (body.apiKey || body.api_key || body.key)
+      };
+      if (body && Object.prototype.hasOwnProperty.call(body, "enabled")) {
+        patch.enabled = Boolean(body.enabled);
+      }
+      proxy.saveConfig(patch);
+      proxy.syncBoostFromConfig();
+      const info = proxy.publicConfig();
+      let balance = null;
+      let balanceError = "";
+      if (info.ready) {
+        try {
+          const bal = await proxy.fetchBalance();
+          balance = bal.balance;
+        } catch (error) {
+          balanceError = (error && error.message) || "余额查询失败";
+        }
+      }
+      return sendJson(res, 200, Object.assign({ ok: true }, info, {
+        balance: balance,
+        balanceError: balanceError
+      }));
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/proxy/boost") {
+      return sendJson(res, 200, proxy.publicConfig());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/proxy/boost") {
+      const body = await readBody(req);
+      try {
+        const info = proxy.setBoostEnabled(Boolean(body && body.enabled));
+        return sendJson(res, 200, Object.assign({ ok: true }, info));
+      } catch (error) {
+        const status = error && error.status ? error.status : 400;
+        return sendJson(res, status, { message: (error && error.message) || "放号加速切换失败" });
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/monitors") {
@@ -1709,6 +1795,8 @@ function restoreChannels() {
 }
 
 restoreChannels();
+proxy.setDemandFn(monitorProxyDemand);
+proxy.syncBoostFromConfig();
 
 server.listen(PORT, "0.0.0.0", function () {
   console.log("号源监控已启动 http://0.0.0.0:" + PORT);
