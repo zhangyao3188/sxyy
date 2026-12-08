@@ -150,43 +150,18 @@ function logJson(value) {
 const NETWORK_ERROR_WINDOW_MS = 10000;
 const NETWORK_ERROR_LIMIT = 6;
 const networkErrorAt = [];
-let fatalExiting = false;
+let fusePausing = false;
 
 function isNetworkSideError(message) {
   return /502|503|504|Bad Gateway|Gateway Time|Service Unavailable|请求超时|Timeout|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|fetch failed|网络异常|网络错误|IP.?限制|访问受限|访问频繁|请求过于频繁|Too Many Requests|\b429\b|连接被重置|连接超时|网关|Cloudflare/i.test(String(message || ""));
 }
 
-function freezeChannelsForFatalExit() {
-  const kept = [];
-  state.channels.forEach(function (channel) {
-    const wasMonitoring = Boolean(channel.running) || channel.status === "running";
-    if (channel.abort) {
-      try {
-        channel.abort.abort();
-      } catch (error) {}
-      channel.abort = null;
-    }
-    if (channel.timer) {
-      clearInterval(channel.timer);
-      channel.timer = null;
-    }
-    channel.running = false;
-    channel.busy = false;
-    if (wasMonitoring && channel.status !== "hit") {
-      channel.status = "running";
-      channel.lastError = "异常熔断终止，待重启后继续监控";
-      kept.push((channel.doctor && channel.doctor.doctorname) || channel.id);
-    }
-  });
-  return kept;
-}
-
-async function pushFatalAlert(lines) {
+async function pushFuseAlert(lines) {
   const tokens = configuredTokens();
   if (!tokens.length) throw new Error("未配置推送 token");
   const content = lines.map(escapeHtml).join("<br>");
   const results = await Promise.all(tokens.map(function (token) {
-    return sendPush(token, "监控异常熔断终止", content).then(function () {
+    return sendPush(token, "监控异常熔断暂停", content).then(function () {
       return "";
     }).catch(function (error) {
       return error.message;
@@ -196,11 +171,11 @@ async function pushFatalAlert(lines) {
   if (failed.length) throw new Error("推送失败 " + failed.length + "/" + tokens.length + "：" + failed[0]);
 }
 
-async function fatalExitForNetworkErrors(lastMessage) {
-  if (fatalExiting) return;
-  fatalExiting = true;
+async function fusePauseForNetworkErrors(lastMessage) {
+  if (fusePausing || state.monitorPaused) return;
+  fusePausing = true;
   const count = networkErrorAt.length;
-  const tip = nowText() + "-异常熔断：10秒内网络错误 " + count + " 次（最近：" + (lastMessage || "未知") + "），终止程序";
+  const tip = nowText() + "-异常熔断：10秒内网络错误 " + count + " 次（最近：" + (lastMessage || "未知") + "），已暂停监控（页面仍可访问）";
   console.error(tip);
   try {
     fs.mkdirSync(ERROR_LOG_DIR, { recursive: true });
@@ -209,39 +184,48 @@ async function fatalExitForNetworkErrors(lastMessage) {
 
   let keptNames = [];
   try {
-    keptNames = freezeChannelsForFatalExit();
+    pauseAllMonitors();
+    state.channels.forEach(function (channel) {
+      if (channel.status !== "paused") return;
+      channel.lastError = "异常熔断暂停，可手动开启监控";
+      keptNames.push((channel.doctor && channel.doctor.doctorname) || channel.id);
+    });
     persistChannelsNow();
-    console.error(nowText() + "-异常熔断：已保存监控缓存，待重启后继续 " + keptNames.length + " 个任务");
+    broadcastChannels();
+    console.error(nowText() + "-异常熔断：已暂停监控 " + keptNames.length + " 个任务，服务继续运行");
   } catch (error) {
-    console.error(nowText() + "-异常熔断：保存监控缓存失败：" + ((error && error.message) || "未知错误"));
+    console.error(nowText() + "-异常熔断：暂停监控失败：" + ((error && error.message) || "未知错误"));
   }
 
+  networkErrorAt.length = 0;
   const pushLines = [
-    "触发异常熔断，程序即将终止",
+    "触发异常熔断，监控已暂停",
     "窗口：10秒内网络错误 " + count + " 次",
     "最近错误：" + (lastMessage || "未知"),
-    "监控数据已保存，下次启动将继续监控",
-    keptNames.length ? ("保留任务：" + keptNames.join("、")) : "当前无运行中的监控任务"
+    "页面仍可访问，恢复后请点击「开启监控」",
+    keptNames.length ? ("已暂停任务：" + keptNames.join("、")) : "当前无运行中的监控任务"
   ];
   try {
-    await pushFatalAlert(pushLines);
-    console.error(nowText() + "-异常熔断：推送已完成，即将退出");
+    await pushFuseAlert(pushLines);
+    console.error(nowText() + "-异常熔断：推送已完成");
   } catch (error) {
-    console.error(nowText() + "-异常熔断：推送失败：" + ((error && error.message) || "未知错误") + "，仍将退出");
+    console.error(nowText() + "-异常熔断：推送失败：" + ((error && error.message) || "未知错误"));
+  } finally {
+    fusePausing = false;
   }
-  process.exit(1);
 }
 
 function trackNetworkErrorLog(message) {
-  if (fatalExiting || !isNetworkSideError(message)) return;
+  if (fusePausing || state.monitorPaused || !isNetworkSideError(message)) return;
   const now = Date.now();
   networkErrorAt.push(now);
   while (networkErrorAt.length && now - networkErrorAt[0] > NETWORK_ERROR_WINDOW_MS) {
     networkErrorAt.shift();
   }
   if (networkErrorAt.length < NETWORK_ERROR_LIMIT) return;
-  fatalExitForNetworkErrors(message).catch(function () {
-    process.exit(1);
+  fusePauseForNetworkErrors(message).catch(function (error) {
+    console.error(nowText() + "-异常熔断处理失败：" + ((error && error.message) || "未知错误"));
+    fusePausing = false;
   });
 }
 
@@ -486,22 +470,10 @@ function dropDueSlots(channel) {
     ]);
   }
   const waiting = (channel.orders || []).some(function (item) {
-    return !item.locked && !item.blocked && (item.points || []).length;
+    return !item.blocked && (item.points || []).length;
   });
   if (!channel.slots.length || !waiting) {
-    const onlyLocked = (channel.orders || []).length && (channel.orders || []).every(function (item) {
-      return item.locked;
-    });
-    if (onlyLocked) {
-      channel.status = "hit";
-      channel.running = false;
-      if (channel.timer) {
-        clearInterval(channel.timer);
-        channel.timer = null;
-      }
-    } else {
-      stopChannel(channel, "stopped");
-    }
+    stopChannel(channel, "stopped");
   }
   persistChannelsNow();
   broadcastChannels();
@@ -509,7 +481,7 @@ function dropDueSlots(channel) {
 }
 
 async function pollChannel(channel) {
-  if (fatalExiting || !channel.running) return;
+  if (fusePausing || state.monitorPaused || !channel.running) return;
   if (dropDueSlots(channel) && !channel.running) return;
   if (channel.busy) {
     channel.skipped += 1;
@@ -570,11 +542,15 @@ async function pollChannel(channel) {
           channel.lastError = "微信登录已过期，请重新扫码";
           broadcast("accounts", order.listAccounts());
         }
+        // 锁单成功后不自动结束通道，继续监控；仅非库存失败才停止
         if (outcome.stop && outcome.blocked) stopForBlock(channel);
-        else if (outcome.stop) finishHit(channel, matched);
         persistChannelsNow();
-        if (outcome.openKey && outcome.openKey !== channel.orderAnnounced) {
-          channel.orderAnnounced = outcome.openKey;
+        const hasSuccess = (outcome.results || []).some(function (item) {
+          return item.success;
+        });
+        // 同一时段再次锁号成功也要推送；普通有号提醒仍按 openKey 去重
+        if (hasSuccess || (outcome.openKey && outcome.openKey !== channel.orderAnnounced)) {
+          if (outcome.openKey) channel.orderAnnounced = outcome.openKey;
           try {
             await pushMonitorOutcome(channel.doctor, matched, detectedAt, outcome);
           } catch (error) {
@@ -593,12 +569,18 @@ async function pollChannel(channel) {
         if (error.scanExpired) broadcast("accounts", order.listAccounts());
       }
     } else if (matched.length) {
-      finishHit(channel, matched);
+      // 仅监控（无下单目标）时也不自动停止，有号只推送一次
+      const openKey = matched.map(function (work) {
+        return slots.normDate(work.workdate) + "|" + String(work.periodname || "");
+      }).sort().join(",");
       persistChannelsNow();
-      try {
-        await pushSlot(channel.doctor, matched, channel.lastAt);
-      } catch (error) {
-        channel.lastError = "推送失败：" + error.message;
+      if (openKey && openKey !== channel.orderAnnounced) {
+        channel.orderAnnounced = openKey;
+        try {
+          await pushSlot(channel.doctor, matched, channel.lastAt);
+        } catch (error) {
+          channel.lastError = "推送失败：" + error.message;
+        }
       }
     }
   } catch (error) {
@@ -701,7 +683,7 @@ function slotsFromOrders(orders) {
   const seen = new Set();
   const list = [];
   (orders || []).forEach(function (item) {
-    if (item.locked) return;
+    if (item.blocked) return;
     (item.points || []).forEach(function (point) {
       const key = slots.slotKey(point);
       if (seen.has(key)) return;
@@ -779,17 +761,8 @@ function removePatientOrder(channel, accountId, patientId, slot) {
     broadcastChannels();
     return { channel: publicChannel(channel) };
   }
+  // 仅剩已锁号记录时仍保持监控，等用户手动停止/删除
   if (!pending) {
-    channel.status = "hit";
-    channel.running = false;
-    if (channel.abort) {
-      channel.abort.abort();
-      channel.abort = null;
-    }
-    if (channel.timer) {
-      clearInterval(channel.timer);
-      channel.timer = null;
-    }
     persistChannelsNow();
     broadcastChannels();
     return { channel: publicChannel(channel) };
@@ -943,8 +916,8 @@ function startChannel(doctor, selected, intervalMs, targets) {
       channel.timer = setInterval(function () {
         pollChannel(channel);
       }, intervalMs);
-    } else if (channel.orders && channel.orders.length && !pendingOrder) {
-      channel.status = "hit";
+    } else if (channel.status === "hit" && channel.orders && channel.orders.length && !pendingOrder) {
+      // 历史已成功通道且本次没有新待锁目标时，保持原状态
       channel.running = false;
     } else {
       resumeChannel(channel);
@@ -986,8 +959,9 @@ function sendJson(res, status, data) {
 function actionableSlots(channel, opened) {
   const orders = channel.orders || [];
   if (!orders.length) return opened;
+  // 已锁号也继续匹配时段，订单过期未支付时仍可续抢
   const waiting = orders.filter(function (item) {
-    return !item.locked && !item.blocked;
+    return !item.blocked;
   });
   return opened.filter(function (work) {
     return waiting.some(function (item) {
@@ -1489,7 +1463,7 @@ function restoreChannels() {
   let held = 0;
   state.channels.forEach(function (channel) {
     dropDueSlots(channel);
-    if (channel.orders.length && channel.orders.every(function (item) { return item.locked; })) channel.status = "hit";
+    // 历史 hit 通道仍不自动拉起；新逻辑下“全部锁号”不再自动改成 hit
     if (channel.status === "hit") {
       kept += 1;
       return;

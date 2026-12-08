@@ -822,6 +822,14 @@ function isStockError(message) {
   return /约满|挂满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
 }
 
+function isDuplicateOrderError(message) {
+  return /已有.*订单|存在.*订单|未支付|待支付|重复.*预约|重复.*挂号|请勿重复|已经预约|已预约该|已挂过|同一.*医生|已有号/.test(String(message || ""));
+}
+
+function rememberLockSuccess(person) {
+  return Boolean(person && (person.orderNo || person.lockedAt || person.lockedSlot));
+}
+
 function isCaptchaSignal(message, data) {
   const payload = data && !Array.isArray(data) ? data : null;
   const nested = payload && payload.result && !Array.isArray(payload.result) ? payload.result : null;
@@ -832,14 +840,16 @@ function isCaptchaSignal(message, data) {
 
 function lockStop(orders) {
   const list = orders || [];
+  if (!list.length) return { stop: false, blocked: false };
+  // 已锁号仍继续监控下单（订单可能过期未支付）；仅全部非库存阻断时才停止
   const pending = list.some(function (item) {
-    return !item.locked && !item.blocked;
+    return !item.blocked;
   });
-  if (pending || !list.length) return { stop: false, blocked: false };
+  if (pending) return { stop: false, blocked: false };
   return {
     stop: true,
     blocked: list.some(function (item) {
-      return item.blocked && !item.locked;
+      return item.blocked;
     })
   };
 }
@@ -966,8 +976,19 @@ async function lockPerson(channel, person, point, signal, flow) {
         requestedAt: requestedAt
       });
       if (captcha && flow) flow.push(orderFlowLine("检测到验证码信号，按策略继续重试（不传验证码）"));
+      if (!captcha && isDuplicateOrderError(message)) {
+        // 已有未支付/重复预约：视为仍持有成功单，保留已成功展示并继续监控
+        person.locked = true;
+        person.blocked = false;
+        person.blockReason = "";
+        if (!person.lockedAt) person.lockedAt = new Date().toISOString();
+        if (flow) flow.push(orderFlowLine("检测到已有订单/未支付，保留锁号成功状态并继续监控：" + message));
+        return attempts;
+      }
       if (!captcha && !isStockError(message)) {
-        person.locked = false;
+        // 真正的非库存失败才阻断；已成功过的记录仍保留给「已成功」展示
+        if (!rememberLockSuccess(person)) person.locked = false;
+        else person.locked = true;
         person.blocked = true;
         person.blockReason = message;
         if (flow) flow.push(orderFlowLine("非库存失败，标记阻断：" + message));
@@ -975,8 +996,10 @@ async function lockPerson(channel, person, point, signal, flow) {
       }
     }
   }
-  person.locked = false;
+  // 库存类失败：保留此前锁号展示，下一轮有号继续抢
+  if (rememberLockSuccess(person)) person.locked = true;
   person.blocked = false;
+  person.blockReason = "";
   return attempts;
 }
 
@@ -1002,7 +1025,7 @@ async function lockOpened(channel, opened, helpers) {
     return Boolean(account && account.scanExpired);
   });
   const ticketPerson = orders.find(function (person) {
-    if (person.locked || person.blocked) return false;
+    if (person.blocked) return false;
     const account = findAccount(person.accountId);
     return account && !account.scanExpired;
   }) || orders[0];
@@ -1112,8 +1135,8 @@ async function lockOpened(channel, opened, helpers) {
   const racers = [];
   const skipNotes = [];
   orders.forEach(function (person) {
-    if (person.locked || person.blocked) {
-      skipNotes.push((person.patientName || "") + (person.locked ? "已锁号" : "已阻断"));
+    if (person.blocked) {
+      skipNotes.push((person.patientName || "") + "已阻断");
       return;
     }
     const account = findAccount(person.accountId);
@@ -1133,7 +1156,16 @@ async function lockOpened(channel, opened, helpers) {
       skipNotes.push((person.patientName || "") + "无匹配时段");
       return;
     }
-    racers.push({ person: person, periods: periods, cursor: 0, attempts: [], lastPoint: null });
+    // secured 仅表示本轮已抢到，已锁号就诊人仍会进入候选继续抢
+    racers.push({
+      person: person,
+      periods: periods,
+      cursor: 0,
+      attempts: [],
+      lastPoint: null,
+      secured: false,
+      relock: Boolean(person.locked)
+    });
   });
   if (skipNotes.length) flow.push(orderFlowLine("就诊人筛选：" + skipNotes.join("；")));
   flow.push(orderFlowLine(
@@ -1161,7 +1193,7 @@ async function lockOpened(channel, opened, helpers) {
     guard -= 1;
     const groups = new Map();
     active.forEach(function (racer) {
-      if (racer.cursor >= racer.periods.length || racer.person.locked || racer.person.blocked) return;
+      if (racer.cursor >= racer.periods.length || racer.secured || racer.person.blocked) return;
       const work = racer.periods[racer.cursor];
       const key = workKey(work);
       if (!groups.has(key)) groups.set(key, { work: work, racers: [] });
@@ -1207,14 +1239,15 @@ async function lockOpened(channel, opened, helpers) {
         flow.push(orderFlowLine("未发出下单请求：" + reason));
       }
       active = active.filter(function (racer) {
-        return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
+        return !racer.secured && !racer.person.blocked && racer.cursor < racer.periods.length;
       });
       continue;
     }
     if (!orderAt) orderAt = stampNow();
     flow.push(orderFlowLine(
       "本轮下单 " + batch.length + " 笔：" + batch.map(function (job) {
-        return (job.racer.person.patientName || "") + " " +
+        return (job.racer.person.patientName || "") +
+          (job.racer.relock ? "(续抢)" : "") + " " +
           [job.point.workdate, job.point.periodname, job.point.starttime].filter(Boolean).join(" ") +
           (job.point.periodOnly ? "(按时段)" : "(resid=" + job.point.id + ")");
       }).join("；")
@@ -1228,11 +1261,12 @@ async function lockOpened(channel, opened, helpers) {
         job.racer.attempts = job.racer.attempts.concat(attempts);
         job.racer.person.attempts = job.racer.attempts;
         job.racer.lastPoint = job.point;
-        if (!job.racer.person.locked && !job.racer.person.blocked) job.racer.cursor += 1;
+        if (attempts.some(function (item) { return item.ok; })) job.racer.secured = true;
+        else if (!job.racer.person.blocked) job.racer.cursor += 1;
       });
     }));
     active = racers.filter(function (racer) {
-      return !racer.person.locked && !racer.person.blocked && racer.cursor < racer.periods.length;
+      return !racer.secured && !racer.person.blocked && racer.cursor < racer.periods.length;
     });
   }
   if (!racers.length && !skipEmptyBatch) {
@@ -1254,7 +1288,7 @@ async function lockOpened(channel, opened, helpers) {
       periodname: point.periodname || "",
       starttime: point.starttime || "",
       attempts: racer.attempts,
-      success: Boolean(racer.person.locked)
+      success: racer.attempts.some(function (item) { return item.ok; })
     };
     appendRecord(record);
     return record;
@@ -1267,7 +1301,7 @@ async function lockOpened(channel, opened, helpers) {
     "结束下单流程：" +
     (orderAt ? "已触发下单" : "未发出下单请求") +
     "；结果 " + results.length + " 笔(成功 " + successCount + ")" +
-    (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；全部完成停止监控") : "；继续监控")
+    (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；监控目标已结束") : "；继续监控（含已锁号续抢）")
   ));
   writeOrderFlow(flow);
   return {
@@ -1295,15 +1329,16 @@ function lockedMoment(order) {
 function publicOrder(order) {
   const account = findAccount(order.accountId);
   const slot = order.lockedSlot || {};
+  const locked = Boolean(order.locked || order.orderNo || order.lockedAt || order.lockedSlot);
   return {
     accountId: order.accountId || "",
     accountName: (account && account.nickname) || order.accountName || "",
     patientId: order.patientId || "",
     patientName: order.patientName || "",
     userelation: order.userelation || "",
-    locked: Boolean(order.locked),
+    locked: locked,
     lockedAt: lockedMoment(order),
-    lockedSlot: order.locked ? {
+    lockedSlot: (locked || order.lockedSlot) ? {
       hospitalname: slot.hospitalname || "",
       deptname: slot.deptname || "",
       workdate: slot.workdate || "",

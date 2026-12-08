@@ -534,19 +534,26 @@ function fillChannel(card, channel) {
     }
     orders.replaceChildren();
     channel.orders.slice().sort(function (a, b) {
-      return (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0);
+      return (a.locked ? 0 : 1) - (b.locked ? 0 : 1) || (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0);
     }).forEach(function (item) {
-      if (item.locked) return;
-      const stateText = item.blocked ? "已停止监控" : "有号后随机锁号";
+      const success = isLockSuccess(item);
+      const stateText = success
+        ? ("已锁号" + (item.orderNo ? " " + item.orderNo : "") + "（有号继续抢）")
+        : (item.blocked ? "已停止监控" : "有号后随机锁号");
       const person = el("li", "order-person");
       const head = el("div", "order-head");
       const main = el("div", "order-main");
       if (item.accountName) main.append(el("span", "", "微信：" + item.accountName));
       main.append(el("span", "", "就诊人：" + (item.patientName || "")));
-      main.append(el("span", "", stateText));
+      main.append(el("span", success ? "success-time" : "", stateText));
+      if (success) {
+        const lockedText = successSlotText(item);
+        if (lockedText) main.append(el("span", "", lockedText));
+      }
       if (item.blocked && item.blockReason) main.append(el("span", "", item.blockReason));
       head.append(main);
       person.append(head);
+      // 已成功也继续展示监控时段，方便续抢；删除仍按就诊人整条处理
       const lines = personSlotEntries(item, rows);
       if (lines.length) {
         const slotList = el("ul", "order-slots");
@@ -636,19 +643,20 @@ function fillChannel(card, channel) {
 
 function stillMonitoring(channel) {
   if (!channel || channel.status === "hit") return false;
-  if (channel.status !== "running" && channel.status !== "paused" && channel.status !== "error" && channel.status !== "stopped") return false;
-  const orders = channel.orders || [];
-  if (!orders.length) return true;
-  return orders.some(function (item) {
-    return !item.locked;
-  });
+  // 锁号成功后仍留在监控中，直到用户手动停止/删除
+  return channel.status === "running" || channel.status === "paused" || channel.status === "error" || channel.status === "stopped";
+}
+
+function isLockSuccess(order) {
+  return Boolean(order && (order.locked || order.orderNo || order.lockedAt || (order.lockedSlot && (order.lockedSlot.workdate || order.lockedSlot.starttime))));
 }
 
 function successRows() {
   const rows = [];
   page.channels.forEach(function (channel) {
     (channel.orders || []).forEach(function (order) {
-      if (order.locked) rows.push({ channel: channel, order: order });
+      // 监控中通道里的锁号成功，也要出现在「已成功」
+      if (isLockSuccess(order)) rows.push({ channel: channel, order: order });
     });
   });
   rows.sort(function (a, b) {
@@ -701,8 +709,11 @@ function fillSuccess(card, channel, order) {
   if (when) main.append(el("span", "success-time", "成功时间：" + when));
   if (order.accountName) main.append(el("span", "", "微信：" + order.accountName));
   main.append(el("span", "", "就诊人：" + (order.patientName || "")));
+  if (order.orderNo) main.append(el("span", "success-time", "订单号：" + order.orderNo));
   const slotText = successSlotText(order);
   if (slotText) main.append(el("span", "", slotText));
+  const monitoring = stillMonitoring(channel);
+  if (monitoring) main.append(el("span", "", "对应监控仍在进行，有号会继续抢"));
   const drop = el("button", "order-drop", "删除");
   drop.type = "button";
   drop.setAttribute("data-drop-order", channel.id);

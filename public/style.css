@@ -503,6 +503,13 @@ button.order-drop {
     height: 100%;
     overflow: hidden;
   }
+  .app-shell {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+  }
   .topbar { flex-direction: row; align-items: center; flex-wrap: wrap; flex-shrink: 0; }
   .account-box { margin-left: auto; }
   .token-form { width: 100%; justify-content: stretch; }
@@ -554,8 +561,16 @@ button.order-drop {
   body[data-step="1"] .panel-doctor,
   body[data-step="2"] .panel-schedule,
   body[data-step="3"] .panel-monitor { display: flex; }
+  .panel-monitor { overflow: hidden; }
+  .monitor-tabs { flex-shrink: 0; }
   .panel-head { flex-wrap: wrap; gap: 8px; }
-  .doctor-list, .schedule, .channels { max-height: none; flex: 1; }
+  .doctor-list, .schedule, .channels {
+    max-height: none;
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    -webkit-overflow-scrolling: touch;
+  }
   .search-form, .interval { flex-wrap: wrap; }
   body[data-step="2"] .panel-schedule { overflow: auto; }
   .schedule { flex: 0 1 auto; overflow: visible; gap: 6px; }
