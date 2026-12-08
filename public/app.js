@@ -14,7 +14,7 @@ const ui = {
   queueInterval: document.querySelector("#queue-interval"),
   intervalClose: document.querySelector("#interval-close"),
   channels: document.querySelector("#channels"),
-  accountAvatar: document.querySelector("#account-avatar"),
+  accountEntry: document.querySelector("#account-entry"),
   scanHint: document.querySelector("#scan-hint"),
   accountMask: document.querySelector("#account-mask"),
   accountCurrent: document.querySelector("#account-current"),
@@ -22,11 +22,36 @@ const ui = {
   accountClose: document.querySelector("#account-close"),
   clearAccount: document.querySelector("#clear-account"),
   loginAccount: document.querySelector("#login-account"),
+  viewOrders: document.querySelector("#view-orders"),
   loginMask: document.querySelector("#login-mask"),
+  loginForm: document.querySelector("#login-form"),
+  loginPhone: document.querySelector("#login-phone"),
+  loginPassword: document.querySelector("#login-password"),
+  loginSubmit: document.querySelector("#login-submit"),
   loginMessage: document.querySelector("#login-message"),
-  loginQr: document.querySelector("#login-qr"),
-  loginRefresh: document.querySelector("#login-refresh"),
   loginClose: document.querySelector("#login-close"),
+  ordersMask: document.querySelector("#orders-mask"),
+  ordersClose: document.querySelector("#orders-close"),
+  ordersAccount: document.querySelector("#orders-account"),
+  ordersList: document.querySelector("#orders-list"),
+  ordersMore: document.querySelector("#orders-more"),
+  patientMask: document.querySelector("#patient-mask"),
+  patientClose: document.querySelector("#patient-close"),
+  patientForm: document.querySelector("#patient-form"),
+  patientName: document.querySelector("#patient-name"),
+  patientRelation: document.querySelector("#patient-relation"),
+  patientIdcard: document.querySelector("#patient-idcard"),
+  patientPhone: document.querySelector("#patient-phone"),
+  patientProvince: document.querySelector("#patient-province"),
+  patientCity: document.querySelector("#patient-city"),
+  patientCountry: document.querySelector("#patient-country"),
+  patientTown: document.querySelector("#patient-town"),
+  patientSmart: document.querySelector("#patient-smart"),
+  patientSmartBtn: document.querySelector("#patient-smart-btn"),
+  patientAddress: document.querySelector("#patient-address"),
+  patientAddressGen: document.querySelector("#patient-address-gen"),
+  patientSubmit: document.querySelector("#patient-submit"),
+  patientMessage: document.querySelector("#patient-message"),
   orderBox: document.querySelector("#order-box"),
   alarmToggle: document.querySelector("#alarm-toggle"),
   alarmLabel: document.querySelector("#alarm-label"),
@@ -48,6 +73,7 @@ const page = {
   channels: [],
   monitorTab: "running",
   hits: [],
+  lockRecords: [],
   accounts: [],
   activeAccountId: "",
   patients: [],
@@ -59,8 +85,24 @@ const page = {
   pickedPoints: new Set(),
   manualTimes: {},
   anyGroups: new Set(),
-  scanTimer: 0,
-  scanId: "",
+  loginBusy: false,
+  ordersTab: "upcoming",
+  ordersPage: 1,
+  ordersHasMore: false,
+  ordersLoading: false,
+  ordersAccountId: "",
+  ordersCounts: { upcoming: null, history: null },
+  cancelBusy: "",
+  patientBusy: false,
+  areaBusy: false,
+  areaCache: {
+    province: [],
+    city: [],
+    country: [],
+    town: []
+  },
+  shanxiAddresses: null,
+  addressGenBusy: false,
   monitorPaused: false
 };
 
@@ -537,15 +579,23 @@ function fillChannel(card, channel) {
       return (a.locked ? 0 : 1) - (b.locked ? 0 : 1) || (a.blocked ? 1 : 0) - (b.blocked ? 1 : 0);
     }).forEach(function (item) {
       const success = isLockSuccess(item);
+      const freezeText = freezeCountdownText(item);
       const stateText = success
-        ? ("已锁号" + (item.orderNo ? " " + item.orderNo : "") + "（有号继续抢）")
+        ? ("已锁号" + (item.orderNo ? " " + item.orderNo : "") + (freezeText ? "" : "（有号继续抢）"))
         : (item.blocked ? "已停止监控" : "有号后随机锁号");
       const person = el("li", "order-person");
       const head = el("div", "order-head");
       const main = el("div", "order-main");
-      if (item.accountName) main.append(el("span", "", "微信：" + item.accountName));
+      const accountText = orderAccountPhone(item);
+      if (accountText) main.append(el("span", "", "账号：" + accountText));
       main.append(el("span", "", "就诊人：" + (item.patientName || "")));
       main.append(el("span", success ? "success-time" : "", stateText));
+      if (freezeText) {
+        const freeze = el("span", "freeze-time", freezeText);
+        freeze.setAttribute("data-cooldown-until", item.cooldownUntil || "");
+        freeze.setAttribute("data-locked-at", item.lockedAt || "");
+        main.append(freeze);
+      }
       if (success) {
         const lockedText = successSlotText(item);
         if (lockedText) main.append(el("span", "", lockedText));
@@ -653,10 +703,55 @@ function isLockSuccess(order) {
 
 function successRows() {
   const rows = [];
+  const seen = new Set();
   page.channels.forEach(function (channel) {
     (channel.orders || []).forEach(function (order) {
       // 监控中通道里的锁号成功，也要出现在「已成功」
-      if (isLockSuccess(order)) rows.push({ channel: channel, order: order });
+      if (!isLockSuccess(order)) return;
+      const key = [
+        channel.doctor && channel.doctor.doctorname || "",
+        order.patientName || "",
+        order.orderNo || "",
+        (order.lockedSlot && order.lockedSlot.workdate) || "",
+        (order.lockedSlot && order.lockedSlot.starttime) || ""
+      ].join("|");
+      seen.add(key);
+      rows.push({ channel: channel, order: order, source: "channel" });
+    });
+  });
+  // 持久化成功记录：即使监控通道已删除/被阻断停止，仍保留在「已成功」
+  (page.lockRecords || []).forEach(function (record) {
+    const key = [
+      record.doctorName || "",
+      record.patientName || "",
+      record.orderNo || "",
+      (record.lockedSlot && record.lockedSlot.workdate) || "",
+      (record.lockedSlot && record.lockedSlot.starttime) || ""
+    ].join("|");
+    if (seen.has(key)) return;
+    seen.add(key);
+    rows.push({
+      channel: {
+        id: "record:" + (record.id || key),
+        doctor: {
+          doctorname: record.doctorName || "",
+          pictureurl: record.pictureurl || doctorPictureByName(record.doctorName)
+        },
+        status: "hit",
+        orders: []
+      },
+      order: {
+        locked: true,
+        lockedAt: record.lockedAt || "",
+        accountName: record.accountName || "",
+        patientName: record.patientName || "",
+        orderNo: record.orderNo || "",
+        lockedSlot: record.lockedSlot || null,
+        accountId: "",
+        patientId: "",
+        recordId: record.id || ""
+      },
+      source: "record"
     });
   });
   rows.sort(function (a, b) {
@@ -672,6 +767,59 @@ function clockLabel(value) {
     return String(item).padStart(2, "0");
   };
   return date.getFullYear() + "-" + pad(date.getMonth() + 1) + "-" + pad(date.getDate()) + " " + pad(date.getHours()) + ":" + pad(date.getMinutes()) + ":" + pad(date.getSeconds());
+}
+
+const LOCK_FREEZE_MS = 3 * 60 * 1000;
+let freezeTickTimer = null;
+
+function doctorPictureByName(name) {
+  const doctorName = String(name || "").trim();
+  if (!doctorName) return "";
+  const hit = (page.channels || []).find(function (channel) {
+    return channel && channel.doctor && String(channel.doctor.doctorname || "").trim() === doctorName && channel.doctor.pictureurl;
+  });
+  if (hit) return hit.doctor.pictureurl || "";
+  const record = (page.lockRecords || []).find(function (item) {
+    return item && String(item.doctorName || "").trim() === doctorName && item.pictureurl;
+  });
+  return (record && record.pictureurl) || "";
+}
+
+function freezeLeftMs(order) {
+  if (!order) return 0;
+  if (!(order.locked || order.orderNo || order.lockedSlot || order.lockedAt)) return 0;
+  const lockedAt = Date.parse(order.lockedAt || "");
+  if (!lockedAt || Number.isNaN(lockedAt)) return 0;
+  return Math.max(0, lockedAt + LOCK_FREEZE_MS - Date.now());
+}
+
+function freezeCountdownText(order) {
+  const left = freezeLeftMs(order);
+  if (left <= 0) return "";
+  const secs = Math.ceil(left / 1000);
+  const m = Math.floor(secs / 60);
+  const s = secs % 60;
+  return "下单冻结 " + m + ":" + String(s).padStart(2, "0");
+}
+
+function paintFreezeCountdowns() {
+  document.querySelectorAll(".freeze-time[data-cooldown-until], .freeze-time[data-locked-at]").forEach(function (node) {
+    const text = freezeCountdownText({
+      cooldownUntil: node.getAttribute("data-cooldown-until") || "",
+      lockedAt: node.getAttribute("data-locked-at") || "",
+      locked: true
+    });
+    if (!text) {
+      node.remove();
+      return;
+    }
+    node.textContent = text;
+  });
+}
+
+function ensureFreezeTick() {
+  if (freezeTickTimer) return;
+  freezeTickTimer = setInterval(paintFreezeCountdowns, 1000);
 }
 
 function successSlotText(order) {
@@ -694,6 +842,14 @@ function fillSuccess(card, channel, order) {
     header.append(who);
     header.append(el("span", "status hit", "已锁号"));
     card.append(header);
+  } else {
+    const who = header.querySelector(".who");
+    if (who) {
+      const next = avatar(channel.doctor.pictureurl, channel.doctor.doctorname);
+      const prev = who.querySelector(".avatar, .avatar-fallback");
+      if (prev) prev.replaceWith(next);
+      else who.insertBefore(next, who.firstChild);
+    }
   }
   header.querySelector(".name").textContent = channel.doctor.doctorname || "";
   let body = card.querySelector(".order-lines");
@@ -707,7 +863,8 @@ function fillSuccess(card, channel, order) {
   const main = el("div", "order-main");
   const when = clockLabel(order.lockedAt);
   if (when) main.append(el("span", "success-time", "成功时间：" + when));
-  if (order.accountName) main.append(el("span", "", "微信：" + order.accountName));
+  const accountText = orderAccountPhone(order);
+  if (accountText) main.append(el("span", "", "账号：" + accountText));
   main.append(el("span", "", "就诊人：" + (order.patientName || "")));
   if (order.orderNo) main.append(el("span", "success-time", "订单号：" + order.orderNo));
   const slotText = successSlotText(order);
@@ -716,9 +873,12 @@ function fillSuccess(card, channel, order) {
   if (monitoring) main.append(el("span", "", "对应监控仍在进行，有号会继续抢"));
   const drop = el("button", "order-drop", "删除");
   drop.type = "button";
-  drop.setAttribute("data-drop-order", channel.id);
+  drop.setAttribute("data-drop-order", channel.id || "");
   drop.setAttribute("data-account-id", order.accountId || "");
   drop.setAttribute("data-patient-id", order.patientId || "");
+  drop.setAttribute("data-patient-name", order.patientName || "");
+  if (order.recordId) drop.setAttribute("data-record-id", order.recordId);
+  if (order.orderNo) drop.setAttribute("data-order-no", order.orderNo);
   head.append(main, drop);
   person.append(head);
   body.append(person);
@@ -808,50 +968,80 @@ function accountImage(account) {
   return image;
 }
 
+function fullPhone(account) {
+  if (!account) return "";
+  const phone = String(account.phone || "").replace(/\D/g, "");
+  if (/^1\d{10}$/.test(phone)) return phone;
+  const id = String(account.id || "").replace(/\D/g, "");
+  return /^1\d{10}$/.test(id) ? id : "";
+}
+
+function orderAccountPhone(order) {
+  if (!order) return "";
+  const direct = String(order.accountPhone || "").replace(/\D/g, "");
+  if (/^1\d{10}$/.test(direct)) return direct;
+  const fromName = String(order.accountName || "").replace(/\D/g, "");
+  if (/^1\d{10}$/.test(fromName)) return fromName;
+  const account = (page.accounts || []).find(function (item) {
+    return String(item.id) === String(order.accountId || "");
+  });
+  if (account) {
+    const phone = fullPhone(account);
+    if (phone) return phone;
+  }
+  const fromId = String(order.accountId || "").replace(/\D/g, "");
+  if (/^1\d{10}$/.test(fromId)) return fromId;
+  return order.accountPhone || order.accountName || "";
+}
+
 function paintAccountButton(account) {
-  ui.accountAvatar.replaceChildren();
-  ui.accountAvatar.classList.remove("expired");
+  if (!ui.accountEntry) return;
+  ui.accountEntry.classList.remove("expired");
   ui.scanHint.classList.add("hidden");
   if (!account) {
-    ui.accountAvatar.append(el("span", "face-letter", "+"));
-    ui.accountAvatar.setAttribute("aria-label", "登录下单账号");
+    ui.accountEntry.textContent = "添加账号";
+    ui.accountEntry.setAttribute("aria-label", "添加下单账号");
     return;
   }
-  ui.accountAvatar.append(el("span", "face-letter", (account.nickname || "微").slice(0, 1)));
-  ui.accountAvatar.append(accountImage(account));
-  ui.accountAvatar.setAttribute("aria-label", account.scanExpired ? "微信登录已过期，请重新扫码" : (account.nickname || "微信账号"));
-  ui.accountAvatar.classList.toggle("expired", Boolean(account.scanExpired));
+  const phone = fullPhone(account);
+  ui.accountEntry.textContent = phone || account.nickname || "下单账号";
+  ui.accountEntry.setAttribute("aria-label", account.scanExpired ? "登录已过期，请重新登录" : (phone || account.nickname || "下单账号"));
+  ui.accountEntry.classList.toggle("expired", Boolean(account.scanExpired));
   ui.scanHint.classList.toggle("hidden", !account.scanExpired);
 }
 
 function renderAccountDialog(current) {
   ui.accountCurrent.replaceChildren();
   ui.accountList.replaceChildren();
+  if (ui.viewOrders) ui.viewOrders.disabled = !current;
   if (!current) return;
-  const face = el("div", "face");
-  face.append(el("span", "face-letter", (current.nickname || "微").slice(0, 1)));
-  face.append(accountImage(current));
-  ui.accountCurrent.append(face, el("p", "name", current.nickname || "微信用户"));
+  const phoneText = fullPhone(current);
+  ui.accountCurrent.append(el("p", "name", phoneText || "未绑定手机号"));
   if (current.scanExpired) {
-    face.classList.add("expired");
-    ui.accountCurrent.append(el("p", "scan-hint-text", current.scanMessage || "微信登录已过期，请重新扫码"));
+    ui.accountCurrent.append(el("p", "scan-hint-text", current.scanMessage || "登录已过期，请重新登录"));
   }
-  ui.loginAccount.textContent = current.scanExpired ? "重新扫码" : "添加账号";
+  ui.loginAccount.textContent = current.scanExpired ? "重新登录" : "添加账号";
   if (page.accounts.length < 2) return;
   page.accounts.forEach(function (account) {
-    const button = el("button", "mini-avatar" + (String(account.id) === String(current.id) ? " checked" : "") + (account.scanExpired ? " expired" : ""));
+    const phone = fullPhone(account);
+    const button = el("button", "account-chip" + (String(account.id) === String(current.id) ? " checked" : "") + (account.scanExpired ? " expired" : ""));
     button.type = "button";
-    button.title = account.nickname || "微信用户";
-    button.append(el("span", "face-letter", (account.nickname || "微").slice(0, 1)));
-    button.append(accountImage(account));
+    button.title = phone || "账号";
+    button.textContent = phone || "账号";
     button.addEventListener("click", function () {
       if (String(account.id) === String(page.activeAccountId)) return;
-      page.activeAccountId = String(account.id);
+      const nextId = String(account.id);
+      page.activeAccountId = nextId;
       page.pickedPatients = new Set();
-      api("/api/accounts/active", { id: page.activeAccountId }).then(function () {
+      renderAccountSwitch();
+      api("/api/accounts/active", { id: nextId }).then(function (data) {
+        page.accounts = data.accounts || page.accounts;
+        if (data.activeId) page.activeAccountId = data.activeId;
         renderAccountSwitch();
+        return refreshPatientList();
       }).catch(function (error) {
         alert(error.message);
+        renderAccountSwitch();
       });
     });
     ui.accountList.append(button);
@@ -866,7 +1056,7 @@ function renderOnlineResults() {
     const record = page.onlineState[account.id];
     if (!record) return;
     const row = el("div", "online-row");
-    row.append(el("span", "who", account.nickname || record.nickname || "微信用户"));
+    row.append(el("span", "who", fullPhone(account) || "账号"));
     row.append(el("span", record.state, record.text));
     ui.onlineResults.append(row);
   });
@@ -923,13 +1113,15 @@ ui.onlineToggle.addEventListener("click", function () {
   checkAccountOnline();
 });
 
-ui.accountAvatar.addEventListener("click", function () {
-  if (!activeAccount()) {
-    openLogin();
-    return;
-  }
-  ui.accountMask.classList.remove("hidden");
-});
+if (ui.accountEntry) {
+  ui.accountEntry.addEventListener("click", function () {
+    if (!activeAccount()) {
+      openLogin();
+      return;
+    }
+    ui.accountMask.classList.remove("hidden");
+  });
+}
 
 ui.scanHint.addEventListener("click", function () {
   if (!activeAccount()) {
@@ -1017,40 +1209,109 @@ function renderOrderBox() {
   box.classList.remove("hidden");
   box.replaceChildren();
   const head = el("div", "patient-head");
-  head.append(el("h3", "", "就诊人"));
+  head.append(el("h3", "", "就诊人(" + page.patients.length + "个)"));
+  const actions = el("div", "patient-head-actions");
+  const addPatientBtn = el("button", "text-btn");
+  addPatientBtn.type = "button";
+  addPatientBtn.textContent = "添加";
+  addPatientBtn.addEventListener("click", openPatientDialog);
   const refresh = el("button", "icon-btn" + (page.refreshingPatients ? " busy" : ""));
   refresh.type = "button";
   refresh.setAttribute("aria-label", "刷新就诊人");
   refresh.disabled = page.refreshingPatients;
   refresh.append(refreshIcon());
   refresh.addEventListener("click", refreshPatientList);
-  head.append(refresh);
+  actions.append(addPatientBtn, refresh);
+  head.append(actions);
   box.append(head);
   if (!page.patients.length) {
-    box.append(el("p", "empty", "这个账号还没有就诊人"));
+    box.append(el("p", "empty", "这个账号还没有就诊人，可点击右上角添加"));
     return;
   }
   const people = el("div", "patient-list");
   page.patients.forEach(function (person) {
     const id = String(person.userid);
-    const card = el("button", "patient-card" + (page.pickedPatients.has(id) ? " checked" : ""));
+    const item = el("div", "patient-item" + (page.pickedPatients.has(id) ? " checked" : ""));
+    const card = el("button", "patient-card");
     card.type = "button";
     card.append(el("span", "who", person.username || "就诊人"));
     if (person.userelation) card.append(el("span", "tag", person.userelation));
     card.addEventListener("click", function () {
       if (page.pickedPatients.has(id)) page.pickedPatients.delete(id);
       else page.pickedPatients.add(id);
-      card.classList.toggle("checked", page.pickedPatients.has(id));
+      item.classList.toggle("checked", page.pickedPatients.has(id));
     });
-    people.append(card);
+    const del = el("button", "patient-del");
+    del.type = "button";
+    del.setAttribute("aria-label", "删除就诊人");
+    del.title = "删除";
+    del.append(patientDeleteIcon());
+    del.addEventListener("click", function (event) {
+      event.stopPropagation();
+      removeAccountPatient(person);
+    });
+    item.append(card, del);
+    people.append(item);
   });
   box.append(people);
+}
+
+function patientDeleteIcon() {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  path.setAttribute("d", "M6 6l12 12M18 6L6 18");
+  path.setAttribute("fill", "none");
+  path.setAttribute("stroke", "currentColor");
+  path.setAttribute("stroke-width", "2");
+  path.setAttribute("stroke-linecap", "round");
+  svg.append(path);
+  return svg;
+}
+
+async function removeAccountPatient(person) {
+  const account = activeAccount();
+  if (!account || !person || !person.userid) return;
+  if (page.patientBusy) return;
+  const name = person.username || "该就诊人";
+  if (!window.confirm("每月删除次数有限，确定删除就诊人「" + name + "」？")) return;
+  page.patientBusy = true;
+  try {
+    const result = await api("/api/accounts/patients/remove", {
+      id: account.id,
+      userid: person.userid
+    });
+    page.accounts = result.accounts || page.accounts;
+    if (result.activeId) page.activeAccountId = result.activeId;
+    const current = activeAccount();
+    page.patients = current ? (current.patients || []) : [];
+    page.pickedPatients.delete(String(person.userid));
+    renderAccountSwitch();
+    if (result.hasRelation) {
+      if (window.confirm("该就诊人有对应电子就诊卡，是否一并删除？")) {
+        try {
+          await api("/api/accounts/patients/remove-card", {
+            id: account.id,
+            userid: person.userid
+          });
+        } catch (error) {
+          alert(error.message || "电子就诊卡删除失败");
+        }
+      }
+    }
+    alert(result.message || "删除成功");
+  } catch (error) {
+    alert(error.message || "删除失败");
+  } finally {
+    page.patientBusy = false;
+  }
 }
 
 ui.clearAccount.addEventListener("click", function () {
   const account = activeAccount();
   if (!account) return;
-  const name = account.nickname || "该微信账号";
+  const name = fullPhone(account) || "该账号";
   if (!window.confirm("清除「" + name + "」？登录信息和正在使用这个账号的监控会一起删除。")) return;
   api("/api/accounts/remove", { id: account.id }).then(function (data) {
     page.pickedPatients = new Set();
@@ -1063,70 +1324,714 @@ ui.clearAccount.addEventListener("click", function () {
   });
 });
 
-function showScan(session) {
-  ui.loginMessage.textContent = session.message || "";
-  if (session.qrImage) {
-    ui.loginQr.src = session.qrImage;
-    ui.loginQr.classList.remove("hidden");
-  }
-  ui.loginRefresh.classList.toggle("hidden", session.status !== "error");
-  if (session.status === "done") {
-    clearTimeout(page.scanTimer);
-    ui.loginMask.classList.add("hidden");
-    loadAccounts().catch(function (error) {
-      alert(error.message);
-    });
-  }
-}
-
-async function refreshQr() {
-  clearTimeout(page.scanTimer);
-  page.scanId = "";
-  ui.loginQr.classList.add("hidden");
-  ui.loginRefresh.classList.add("hidden");
-  ui.loginMessage.textContent = "正在获取二维码…";
-  const session = await api("/api/accounts/scan", {});
-  page.scanId = session.id;
-  showScan(session);
-  pollScan();
-}
-
-async function pollScan() {
-  clearTimeout(page.scanTimer);
-  if (!page.scanId || ui.loginMask.classList.contains("hidden")) return;
-  try {
-    const session = await api("/api/accounts/scan/" + encodeURIComponent(page.scanId));
-    showScan(session);
-    if (session.status === "done" || session.status === "error") return;
-  } catch (error) {
-    ui.loginMessage.textContent = error.message;
-    ui.loginRefresh.classList.remove("hidden");
-    return;
-  }
-  page.scanTimer = setTimeout(pollScan, 1200);
-}
-
 function openLogin() {
   ui.accountMask.classList.add("hidden");
   ui.loginMask.classList.remove("hidden");
-  refreshQr().catch(function (error) {
-    ui.loginMessage.textContent = error.message;
-    ui.loginRefresh.classList.remove("hidden");
+  ui.loginMessage.textContent = "";
+  if (ui.loginPassword) ui.loginPassword.value = "";
+  if (ui.loginPhone) {
+    const current = activeAccount();
+    if (current && current.scanExpired && /^\d{11}$/.test(String(current.id || ""))) {
+      ui.loginPhone.value = String(current.id);
+    }
+    setTimeout(function () {
+      ui.loginPhone.focus();
+    }, 0);
+  }
+}
+
+async function submitLogin(event) {
+  if (event) event.preventDefault();
+  if (page.loginBusy) return;
+  const phone = String((ui.loginPhone && ui.loginPhone.value) || "").trim();
+  const password = String((ui.loginPassword && ui.loginPassword.value) || "");
+  if (!/^1\d{10}$/.test(phone)) {
+    ui.loginMessage.textContent = "请输入正确的手机号";
+    return;
+  }
+  if (!password) {
+    ui.loginMessage.textContent = "请输入密码";
+    return;
+  }
+  page.loginBusy = true;
+  if (ui.loginSubmit) ui.loginSubmit.disabled = true;
+  ui.loginMessage.textContent = "正在登录…";
+  try {
+    const data = await api("/api/accounts/login", { phone: phone, password: password });
+    page.accounts = data.accounts || [];
+    page.activeAccountId = data.activeId || (data.account && data.account.id) || "";
+    page.pickedPatients = new Set();
+    ui.loginMask.classList.add("hidden");
+    ui.loginMessage.textContent = "";
+    if (ui.loginPassword) ui.loginPassword.value = "";
+    renderAccountSwitch();
+  } catch (error) {
+    ui.loginMessage.textContent = error.message || "登录失败";
+  } finally {
+    page.loginBusy = false;
+    if (ui.loginSubmit) ui.loginSubmit.disabled = false;
+  }
+}
+
+const ORDER_STATE_MAP = {
+  "0": "待就诊",
+  "1": "已取号",
+  "2": "爽约",
+  "3": "已取消",
+  "9": "无效",
+  "10": "待支付"
+};
+
+function orderStateText(item) {
+  if (item.stateText) return item.stateText;
+  if (item.isused) return "已就诊";
+  if (item.surplusdate != null && Number(item.surplusdate) < 0) return "已过期";
+  if (item.state != null && item.state !== "" && ORDER_STATE_MAP[String(item.state)]) {
+    return ORDER_STATE_MAP[String(item.state)];
+  }
+  if (item.payStateText) return item.payStateText;
+  if (item.paystatus === "1") return "已支付";
+  if (item.paystatus === "0") return "待支付";
+  return "";
+}
+
+async function cancelAccountOrder(item) {
+  const account = activeAccount();
+  if (!account || !item || !item.orderid) return;
+  if (page.cancelBusy) return;
+  const reason = window.prompt(
+    "确认取消该待支付订单？\n可填写取消原因，默认：已寻求其他就医方式",
+    "已寻求其他就医方式"
+  );
+  if (reason == null) return;
+  const cancelreason = String(reason).trim() || "已寻求其他就医方式";
+  if (!window.confirm("确定取消「" + (item.doctorname || "该医生") + "」的待支付订单吗？")) return;
+  page.cancelBusy = String(item.orderid);
+  renderOrders(page._ordersCache || [], false);
+  try {
+    const result = await api("/api/accounts/orders/cancel", {
+      id: account.id,
+      orderid: item.orderid,
+      cancelreason: cancelreason
+    });
+    alert(result.message || "取消成功");
+    loadAccountOrders({ reset: true });
+  } catch (error) {
+    alert(error.message || "取消失败");
+    renderOrders(page._ordersCache || [], false);
+  } finally {
+    page.cancelBusy = "";
+  }
+}
+
+async function deleteAccountOrder(item) {
+  const account = activeAccount();
+  if (!account || !item || !item.orderid) return;
+  if (page.cancelBusy) return;
+  if (!window.confirm("确定删除「" + (item.doctorname || "该医生") + "」的已取消订单吗？")) return;
+  page.cancelBusy = String(item.orderid);
+  renderOrders(page._ordersCache || [], false);
+  try {
+    const result = await api("/api/accounts/orders/delete", {
+      id: account.id,
+      orderid: item.orderid
+    });
+    alert(result.message || "删除成功");
+    loadAccountOrders({ reset: true });
+  } catch (error) {
+    alert(error.message || "删除失败");
+    renderOrders(page._ordersCache || [], false);
+  } finally {
+    page.cancelBusy = "";
+  }
+}
+
+function paintOrdersTabs() {
+  document.querySelectorAll("[data-orders-tab]").forEach(function (button) {
+    const tab = button.getAttribute("data-orders-tab") || "history";
+    const label = tab === "upcoming" ? "未就诊" : "历史";
+    const count = page.ordersCounts && page.ordersCounts[tab];
+    button.textContent = count == null ? label : (label + " " + count);
+    button.classList.toggle("active", tab === page.ordersTab);
   });
+}
+
+async function prefetchOrdersTabCount(tab) {
+  const account = activeAccount();
+  if (!account || !tab) return;
+  try {
+    const data = await api("/api/accounts/orders", {
+      id: account.id,
+      tab: tab,
+      currentPageNo: 1,
+      pageSize: 1
+    });
+    if (String(page.ordersAccountId) !== String(account.id)) return;
+    page.ordersCounts[tab] = Number(data.totalCount) || (data.items || []).length || 0;
+    paintOrdersTabs();
+  } catch (error) {
+    // 数量预取失败不影响当前列表
+  }
+}
+
+function renderOrders(items, append) {
+  if (!append) {
+    page._ordersCache = items.slice();
+    ui.ordersList.replaceChildren();
+  } else {
+    page._ordersCache = (page._ordersCache || []).concat(items);
+  }
+  if (!items.length && !append) {
+    ui.ordersList.append(el("p", "empty", "暂无订单"));
+    return;
+  }
+  items.forEach(function (item) {
+    const card = el("article", "order-card");
+    const head = el("div", "order-card-head");
+    const avatar = el("img", "order-doctor-avatar");
+    avatar.alt = item.doctorname || "医生";
+    avatar.src = item.pictureurl || "https://weixin.sxyygh.com/images/doctor_logo.png";
+    avatar.addEventListener("error", function () {
+      if (avatar.dataset.fallback === "1") return;
+      avatar.dataset.fallback = "1";
+      avatar.src = "https://weixin.sxyygh.com/images/doctor_logo.png";
+    });
+    const titleWrap = el("div", "order-title-wrap");
+    const titleLine = el("p", "title");
+    titleLine.append(document.createTextNode(item.doctorname || "医生"));
+    if (item.workrank) titleLine.append(el("span", "rank", item.workrank));
+    titleWrap.append(titleLine);
+    if (item.patientName || item.orderid) {
+      titleWrap.append(el(
+        "p",
+        "sub",
+        [item.patientName || "", item.orderid ? "预约号：" + item.orderid : ""].filter(Boolean).join(" · ")
+      ));
+    }
+    head.append(avatar, titleWrap);
+    const state = orderStateText(item);
+    if (state) {
+      const badge = el("span", "order-badge" + (state === "已就诊" || state === "已过期" ? " done" : ""));
+      badge.textContent = state;
+      head.append(badge);
+    }
+    card.append(head);
+    const visitBits = [item.visitdate, item.weekinfo, item.periodname, item.starttime].filter(Boolean);
+    if (item.regid) visitBits.push("第" + item.regid + "号");
+    const lines = [
+      [item.hospitalname, item.deptname].filter(Boolean).join(" · "),
+      visitBits.join(" "),
+      item.admitaddress ? "地点：" + item.admitaddress : "",
+      item.fee ? "费用：" + item.fee + "元" : "",
+      item.payStateText ? "支付：" + item.payStateText : "",
+      item.orderno ? "单号：" + item.orderno : ""
+    ].filter(Boolean);
+    lines.forEach(function (line) {
+      card.append(el("p", "meta", line));
+    });
+    if (item.orderid && (item.canCancel || item.canDelete)) {
+      const actions = el("div", "order-card-actions");
+      if (item.canCancel) {
+        const cancelBtn = el("button", "danger");
+        cancelBtn.type = "button";
+        cancelBtn.textContent = page.cancelBusy === String(item.orderid) ? "取消中…" : "取消订单";
+        cancelBtn.disabled = Boolean(page.cancelBusy);
+        cancelBtn.addEventListener("click", function () {
+          cancelAccountOrder(item);
+        });
+        actions.append(cancelBtn);
+      }
+      if (item.canDelete) {
+        const deleteBtn = el("button", "order-drop");
+        deleteBtn.type = "button";
+        deleteBtn.textContent = page.cancelBusy === String(item.orderid) ? "删除中…" : "删除";
+        deleteBtn.disabled = Boolean(page.cancelBusy);
+        deleteBtn.addEventListener("click", function () {
+          deleteAccountOrder(item);
+        });
+        actions.append(deleteBtn);
+      }
+      card.append(actions);
+    }
+    ui.ordersList.append(card);
+  });
+}
+
+async function loadAccountOrders(options) {
+  const opts = options || {};
+  const account = activeAccount();
+  if (!account || page.ordersLoading) return;
+  if (opts.reset) {
+    page.ordersPage = 1;
+    page.ordersHasMore = false;
+    ui.ordersList.replaceChildren(el("p", "empty", "加载中…"));
+  }
+  page.ordersLoading = true;
+  page.ordersAccountId = String(account.id);
+  ui.ordersAccount.textContent = fullPhone(account) || "账号";
+  ui.ordersMore.classList.add("hidden");
+  paintOrdersTabs();
+  try {
+    const data = await api("/api/accounts/orders", {
+      id: account.id,
+      tab: page.ordersTab,
+      currentPageNo: page.ordersPage,
+      pageSize: 20
+    });
+    page.ordersHasMore = Boolean(data.hasMore);
+    if (page.ordersPage === 1) {
+      page.ordersCounts[page.ordersTab] = Number(data.totalCount) || (data.items || []).length || 0;
+      paintOrdersTabs();
+    }
+    renderOrders(data.items || [], page.ordersPage > 1);
+    ui.ordersMore.classList.toggle("hidden", !page.ordersHasMore);
+    if (opts.reset || opts.prefetchOther) {
+      const other = page.ordersTab === "upcoming" ? "history" : "upcoming";
+      if (page.ordersCounts[other] == null || opts.reset) prefetchOrdersTabCount(other);
+    }
+  } catch (error) {
+    if (page.ordersPage === 1) ui.ordersList.replaceChildren(el("p", "empty", error.message || "加载失败"));
+    else alert(error.message || "加载失败");
+  } finally {
+    page.ordersLoading = false;
+  }
+}
+
+function openOrders() {
+  const account = activeAccount();
+  if (!account) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.add("hidden");
+  ui.ordersMask.classList.remove("hidden");
+  page.ordersTab = "upcoming";
+  page.ordersCounts = { upcoming: null, history: null };
+  paintOrdersTabs();
+  loadAccountOrders({ reset: true, prefetchOther: true });
 }
 
 ui.loginAccount.addEventListener("click", openLogin);
 
+if (ui.viewOrders) {
+  ui.viewOrders.addEventListener("click", openOrders);
+}
+
 ui.loginClose.addEventListener("click", function () {
-  clearTimeout(page.scanTimer);
+  if (page.loginBusy) return;
   ui.loginMask.classList.add("hidden");
 });
 
-ui.loginRefresh.addEventListener("click", function () {
-  refreshQr().catch(function (error) {
-    ui.loginMessage.textContent = error.message;
+if (ui.loginForm) {
+  ui.loginForm.addEventListener("submit", submitLogin);
+}
+
+if (ui.ordersClose) {
+  ui.ordersClose.addEventListener("click", function () {
+    ui.ordersMask.classList.add("hidden");
+  });
+}
+
+document.querySelectorAll("[data-orders-tab]").forEach(function (button) {
+  button.addEventListener("click", function () {
+    const tab = button.getAttribute("data-orders-tab") || "history";
+    if (tab === page.ordersTab && !page.ordersLoading) return;
+    page.ordersTab = tab;
+    paintOrdersTabs();
+    loadAccountOrders({ reset: true });
   });
 });
+
+if (ui.ordersMore) {
+  ui.ordersMore.addEventListener("click", function () {
+    if (!page.ordersHasMore || page.ordersLoading) return;
+    page.ordersPage += 1;
+    loadAccountOrders();
+  });
+}
+
+function fillAreaSelect(select, areas, placeholder) {
+  if (!select) return;
+  const current = select.value;
+  select.replaceChildren();
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = placeholder || "请选择";
+  select.append(first);
+  (areas || []).forEach(function (area) {
+    const option = document.createElement("option");
+    option.value = area.areaid;
+    option.textContent = area.areaname;
+    select.append(option);
+  });
+  if (current && (areas || []).some(function (area) { return String(area.areaid) === String(current); })) {
+    select.value = current;
+  }
+}
+
+function selectedArea(select, cacheKey) {
+  const id = select && select.value;
+  if (!id) return null;
+  return (page.areaCache[cacheKey] || []).find(function (item) {
+    return String(item.areaid) === String(id);
+  }) || null;
+}
+
+function resetAreaSelect(select, placeholder, disabled) {
+  if (!select) return;
+  select.disabled = Boolean(disabled);
+  fillAreaSelect(select, [], placeholder);
+}
+
+async function loadAreas(parentId, level) {
+  const account = activeAccount();
+  while (page.areaBusy) {
+    await new Promise(function (resolve) { setTimeout(resolve, 40); });
+  }
+  page.areaBusy = true;
+  try {
+    const data = await api("/api/accounts/areas", {
+      id: account ? account.id : "",
+      parentId: parentId || ""
+    });
+    const areas = data.areas || [];
+    page.areaCache[level] = areas;
+    return areas;
+  } finally {
+    page.areaBusy = false;
+  }
+}
+
+async function loadShanxiAddresses() {
+  if (page.shanxiAddresses && page.shanxiAddresses.length) return page.shanxiAddresses;
+  const response = await fetch("/shanxi-addresses.json", { cache: "no-store" });
+  if (!response.ok) throw new Error("本地山西省地址库加载失败");
+  const data = await response.json();
+  page.shanxiAddresses = Array.isArray(data.items) ? data.items : [];
+  return page.shanxiAddresses;
+}
+
+function buildVirtualDoorNo() {
+  const building = Math.floor(Math.random() * 18) + 1;
+  const unit = Math.floor(Math.random() * 4) + 1;
+  // 约 40% 只精确到单元楼，其余再带虚拟门牌号
+  if (Math.random() < 0.4) {
+    return building + "号楼" + unit + "单元";
+  }
+  const floor = Math.floor(Math.random() * 24) + 1;
+  const room = Math.floor(Math.random() * 4) + 1;
+  return building + "号楼" + unit + "单元" + String(floor * 100 + room);
+}
+
+function ensureAreaOption(select, area, placeholder) {
+  if (!select || !area || !area.areaid) return;
+  const id = String(area.areaid);
+  const exists = Array.from(select.options).some(function (option) {
+    return String(option.value) === id;
+  });
+  if (!exists) {
+    const option = document.createElement("option");
+    option.value = id;
+    option.textContent = area.areaname || id;
+    select.append(option);
+  }
+  select.disabled = false;
+  select.value = id;
+}
+
+async function applyAreaSelection(record) {
+  if (!record) return;
+  if (!page.areaCache.province || !page.areaCache.province.length) {
+    const provinces = await loadAreas("", "province");
+    fillAreaSelect(ui.patientProvince, provinces, "省");
+  }
+  ensureAreaOption(ui.patientProvince, { areaid: "14", areaname: "山西省" }, "省");
+  await onProvinceChange();
+  ensureAreaOption(ui.patientCity, { areaid: record.cityid, areaname: record.cityname }, "市");
+  if (!(page.areaCache.city || []).some(function (item) { return String(item.areaid) === String(record.cityid); })) {
+    page.areaCache.city = (page.areaCache.city || []).concat([{ areaid: String(record.cityid), areaname: record.cityname }]);
+  }
+  await onCityChange();
+  ensureAreaOption(ui.patientCountry, { areaid: record.countryid, areaname: record.countryname }, "区/县");
+  if (!(page.areaCache.country || []).some(function (item) { return String(item.areaid) === String(record.countryid); })) {
+    page.areaCache.country = (page.areaCache.country || []).concat([{ areaid: String(record.countryid), areaname: record.countryname }]);
+  }
+  await onCountryChange();
+  ensureAreaOption(ui.patientTown, { areaid: record.townid, areaname: record.townname }, "街道/乡镇");
+  if (!(page.areaCache.town || []).some(function (item) { return String(item.areaid) === String(record.townid); })) {
+    page.areaCache.town = (page.areaCache.town || []).concat([{ areaid: String(record.townid), areaname: record.townname }]);
+  }
+}
+
+async function fillGeneratedAddress() {
+  if (!ui.patientAddress || page.addressGenBusy) return;
+  page.addressGenBusy = true;
+  if (ui.patientAddressGen) ui.patientAddressGen.disabled = true;
+  if (ui.patientMessage) ui.patientMessage.textContent = "正在生成山西省真实地址…";
+  try {
+    const list = await loadShanxiAddresses();
+    if (!list.length) throw new Error("地址库为空");
+    const record = list[Math.floor(Math.random() * list.length)];
+    await applyAreaSelection(record);
+    const detail = String(record.community || "") + buildVirtualDoorNo();
+    ui.patientAddress.value = detail;
+    if (ui.patientMessage) ui.patientMessage.textContent = "已回填：" + record.cityname + record.countryname + record.townname + " / " + record.community;
+    ui.patientAddress.focus();
+  } catch (error) {
+    if (ui.patientMessage) ui.patientMessage.textContent = error.message || "地址生成失败";
+  } finally {
+    page.addressGenBusy = false;
+    if (ui.patientAddressGen) ui.patientAddressGen.disabled = false;
+  }
+}
+
+function parseIdentityText(text) {
+  const raw = String(text || "").replace(/\s+/g, "");
+  if (!raw) return null;
+  // 先按身份证生日段精确匹配，避免与手机号数字粘连误识别
+  const idStrict = raw.match(/[1-9]\d{5}(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])\d{3}[\dXx]/);
+  const idLoose = idStrict ? null : raw.match(/(?:^|[^\d])(\d{17}[\dXx])(?:[^\d]|$)/i);
+  const idcard = (idStrict ? idStrict[0] : (idLoose ? idLoose[1] : "")).toUpperCase();
+  let work = raw;
+  if (idcard) work = work.replace(new RegExp(idcard, "i"), "");
+  work = work.replace(/手机号|手机|电话|联系方式|联系电话|身份证号|身份证|证件号|姓名/g, "");
+  let phone = "";
+  const phoneMatch = work.match(/1[3-9]\d{9}/);
+  if (phoneMatch) {
+    phone = phoneMatch[0];
+    work = work.replace(phone, "");
+  }
+  let name = "";
+  const nameMatch = work.match(/[\u4e00-\u9fa5·]{2,8}/);
+  if (nameMatch) name = nameMatch[0].replace(/[·]+/g, "·");
+  if (!name && idcard) {
+    const idx = raw.toUpperCase().indexOf(idcard);
+    if (idx > 0) {
+      const before = raw.slice(0, idx).match(/[\u4e00-\u9fa5·]{2,8}$/);
+      if (before) name = before[0];
+    }
+  }
+  if (!name && !idcard && !phone) return null;
+  return { name: name || "", idcard: idcard || "", phone: phone || "" };
+}
+
+function applyIdentityParse(text) {
+  const parsed = parseIdentityText(text);
+  if (!parsed) {
+    if (ui.patientMessage) ui.patientMessage.textContent = "未识别到姓名/身份证/手机号";
+    return false;
+  }
+  if (parsed.name && ui.patientName) ui.patientName.value = parsed.name;
+  if (parsed.idcard && ui.patientIdcard) ui.patientIdcard.value = parsed.idcard;
+  if (parsed.phone && ui.patientPhone) ui.patientPhone.value = parsed.phone;
+  const parts = [];
+  if (parsed.name) parts.push("姓名");
+  if (parsed.idcard) parts.push("身份证");
+  if (parsed.phone) parts.push("手机号");
+  if (ui.patientMessage) ui.patientMessage.textContent = "已识别并回填：" + parts.join("、");
+  return true;
+}
+
+async function ensureAccountOnline() {
+  const account = activeAccount();
+  if (!account) return null;
+  if (!account.scanExpired) return account;
+  try {
+    const data = await api("/api/accounts/online", {});
+    page.accounts = data.accounts || page.accounts;
+    if (data.activeId) page.activeAccountId = data.activeId;
+    renderAccountSwitch();
+    return activeAccount();
+  } catch (error) {
+    return activeAccount();
+  }
+}
+
+async function openPatientDialog() {
+  let account = activeAccount();
+  if (!account) {
+    openLogin();
+    return;
+  }
+  ui.patientMessage.textContent = "";
+  if (ui.patientForm) ui.patientForm.reset();
+  if (ui.patientSmart) ui.patientSmart.value = "";
+  if (ui.patientRelation) ui.patientRelation.value = "其他";
+  if (ui.patientPhone) ui.patientPhone.value = fullPhone(account) || "";
+  resetAreaSelect(ui.patientProvince, "省", false);
+  resetAreaSelect(ui.patientCity, "市", true);
+  resetAreaSelect(ui.patientCountry, "区/县", true);
+  resetAreaSelect(ui.patientTown, "街道/乡镇", true);
+  ui.patientMask.classList.remove("hidden");
+  if (account.scanExpired) {
+    ui.patientMessage.textContent = "账号掉线，正在自动重登…";
+    account = await ensureAccountOnline();
+    if (!account || account.scanExpired) {
+      ui.patientMessage.textContent = (account && account.scanMessage) || "登录已过期，请重新登录";
+      return;
+    }
+    ui.patientMessage.textContent = "";
+    if (ui.patientPhone) ui.patientPhone.value = fullPhone(account) || ui.patientPhone.value;
+  }
+  try {
+    const areas = await loadAreas("", "province");
+    if (!areas.length) {
+      ui.patientMessage.textContent = "未获取到地区数据，请稍后重试";
+      return;
+    }
+    fillAreaSelect(ui.patientProvince, areas, "省");
+    const shanxi = areas.find(function (item) {
+      return item.areaname === "山西省" || String(item.areaid) === "14";
+    });
+    if (shanxi) {
+      ui.patientProvince.value = shanxi.areaid;
+      await onProvinceChange();
+    }
+  } catch (error) {
+    ui.patientMessage.textContent = error.message || "地区加载失败";
+  }
+}
+
+async function onProvinceChange() {
+  resetAreaSelect(ui.patientCity, "市", true);
+  resetAreaSelect(ui.patientCountry, "区/县", true);
+  resetAreaSelect(ui.patientTown, "街道/乡镇", true);
+  const province = selectedArea(ui.patientProvince, "province");
+  if (!province) return;
+  const areas = await loadAreas(province.areaid, "city");
+  fillAreaSelect(ui.patientCity, areas, "市");
+  ui.patientCity.disabled = !areas.length;
+}
+
+async function onCityChange() {
+  resetAreaSelect(ui.patientCountry, "区/县", true);
+  resetAreaSelect(ui.patientTown, "街道/乡镇", true);
+  const city = selectedArea(ui.patientCity, "city");
+  if (!city) return;
+  const areas = await loadAreas(city.areaid, "country");
+  fillAreaSelect(ui.patientCountry, areas, "区/县");
+  ui.patientCountry.disabled = !areas.length;
+}
+
+async function onCountryChange() {
+  resetAreaSelect(ui.patientTown, "街道/乡镇", true);
+  const country = selectedArea(ui.patientCountry, "country");
+  if (!country) return;
+  const areas = await loadAreas(country.areaid, "town");
+  fillAreaSelect(ui.patientTown, areas, "街道/乡镇");
+  ui.patientTown.disabled = !areas.length;
+}
+
+async function submitPatient(event) {
+  if (event) event.preventDefault();
+  if (page.patientBusy) return;
+  const account = activeAccount();
+  if (!account) return;
+  const province = selectedArea(ui.patientProvince, "province");
+  const city = selectedArea(ui.patientCity, "city");
+  const country = selectedArea(ui.patientCountry, "country");
+  const town = selectedArea(ui.patientTown, "town");
+  if (!province || !city || !country || !town) {
+    ui.patientMessage.textContent = "请完整选择现居地址";
+    return;
+  }
+  page.patientBusy = true;
+  if (ui.patientSubmit) ui.patientSubmit.disabled = true;
+  ui.patientMessage.textContent = "正在保存…";
+  try {
+    const result = await api("/api/accounts/patients/add", {
+      id: account.id,
+      username: ui.patientName.value.trim(),
+      userelation: ui.patientRelation.value,
+      idcard: ui.patientIdcard.value.trim(),
+      phone: ui.patientPhone.value.trim(),
+      address: ui.patientAddress.value.trim(),
+      addrprovince: province.areaname,
+      addrcity: city.areaname,
+      addrcountry: country.areaname,
+      addrtown: town.areaname,
+      provinceid: province.areaid,
+      cityid: city.areaid,
+      countryid: country.areaid,
+      townid: town.areaid
+    });
+    page.accounts = result.accounts || page.accounts;
+    if (result.activeId) page.activeAccountId = result.activeId;
+    const current = activeAccount();
+    page.patients = current ? (current.patients || []) : [];
+    ui.patientMask.classList.add("hidden");
+    ui.patientMessage.textContent = "";
+    renderAccountSwitch();
+    alert(result.message || "添加成功");
+  } catch (error) {
+    ui.patientMessage.textContent = error.message || "添加失败";
+  } finally {
+    page.patientBusy = false;
+    if (ui.patientSubmit) ui.patientSubmit.disabled = false;
+  }
+}
+
+if (ui.patientClose) {
+  ui.patientClose.addEventListener("click", function () {
+    if (page.patientBusy) return;
+    ui.patientMask.classList.add("hidden");
+  });
+}
+if (ui.patientForm) {
+  ui.patientForm.addEventListener("submit", submitPatient);
+}
+if (ui.patientAddressGen) {
+  ui.patientAddressGen.addEventListener("click", function () {
+    fillGeneratedAddress().catch(function (error) {
+      if (ui.patientMessage) ui.patientMessage.textContent = error.message || "地址生成失败";
+    });
+  });
+}
+if (ui.patientSmartBtn) {
+  ui.patientSmartBtn.addEventListener("click", function () {
+    applyIdentityParse(ui.patientSmart && ui.patientSmart.value);
+  });
+}
+if (ui.patientSmart) {
+  ui.patientSmart.addEventListener("paste", function () {
+    setTimeout(function () {
+      applyIdentityParse(ui.patientSmart.value);
+    }, 0);
+  });
+  ui.patientSmart.addEventListener("change", function () {
+    if (String(ui.patientSmart.value || "").trim()) applyIdentityParse(ui.patientSmart.value);
+  });
+}
+// 姓名框也可粘贴整段身份信息
+if (ui.patientName) {
+  ui.patientName.addEventListener("paste", function () {
+    setTimeout(function () {
+      const text = ui.patientName.value;
+      if (/1[3-9]\d{9}/.test(text) || /\d{17}[\dXx]/.test(text)) applyIdentityParse(text);
+    }, 0);
+  });
+}
+if (ui.patientProvince) {
+  ui.patientProvince.addEventListener("change", function () {
+    onProvinceChange().catch(function (error) {
+      ui.patientMessage.textContent = error.message || "地区加载失败";
+    });
+  });
+}
+if (ui.patientCity) {
+  ui.patientCity.addEventListener("change", function () {
+    onCityChange().catch(function (error) {
+      ui.patientMessage.textContent = error.message || "地区加载失败";
+    });
+  });
+}
+if (ui.patientCountry) {
+  ui.patientCountry.addEventListener("change", function () {
+    onCountryChange().catch(function (error) {
+      ui.patientMessage.textContent = error.message || "地区加载失败";
+    });
+  });
+}
 
 document.querySelector("#token-form").addEventListener("submit", async function (event) {
   event.preventDefault();
@@ -1365,6 +2270,7 @@ function dropPatient(channel, accountId, patientId, slot) {
     return String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId);
   });
   const patientName = (target && target.patientName) || "";
+  const orderNo = (target && target.orderNo) || "";
   const slotText = slot
     ? [slot.hospitalname, slot.deptname, slot.workdate, slot.periodname].filter(Boolean).join(" ")
     : "";
@@ -1373,6 +2279,7 @@ function dropPatient(channel, accountId, patientId, slot) {
     : "确定删除就诊人【" + patientName + "】的这条记录吗？删除后不可恢复。";
   if (!window.confirm(tip)) return;
   pendingDrop.add(key);
+  const removingLocked = Boolean(target && isLockSuccess(target) && (!slot || target.locked));
   channel.orders = (channel.orders || []).map(function (item) {
     if (!(String(item.accountId) === String(accountId) && String(item.patientId) === String(patientId))) return item;
     if (!slot || item.locked) return null;
@@ -1388,20 +2295,58 @@ function dropPatient(channel, accountId, patientId, slot) {
       return item.id !== channel.id;
     });
   }
+  if (removingLocked && orderNo) {
+    page.lockRecords = (page.lockRecords || []).filter(function (item) {
+      return String(item.orderNo || "") !== String(orderNo);
+    });
+  }
   renderChannels();
   const payload = { accountId: accountId, patientId: patientId };
   if (slot) payload.slot = slot;
-  api("/api/monitors/" + encodeURIComponent(channel.id) + "/patient", payload).catch(function (error) {
+  api("/api/monitors/" + encodeURIComponent(channel.id) + "/patient", payload).then(function () {
+    if (removingLocked && orderNo) {
+      return api("/api/lock-records/delete", { orderNo: orderNo }).catch(function () {});
+    }
+  }).catch(function (error) {
     pendingDrop.delete(key);
     pendingDelete.delete(channel.id);
     alert(error.message);
   });
 }
 
+function dropLockRecord(recordId, orderNo, patientName) {
+  const tip = "确定删除就诊人【" + (patientName || "该就诊人") + "】的这条成功记录吗？仅删除本地展示，不影响医院订单。";
+  if (!window.confirm(tip)) return;
+  const before = (page.lockRecords || []).slice();
+  page.lockRecords = before.filter(function (item) {
+    if (recordId && item.id) return String(item.id) !== String(recordId);
+    if (orderNo) return String(item.orderNo || "") !== String(orderNo);
+    return true;
+  });
+  renderChannels();
+  api("/api/lock-records/delete", {
+    id: recordId || "",
+    orderNo: orderNo || ""
+  }).catch(function (error) {
+    page.lockRecords = before;
+    renderChannels();
+    alert(error.message || "删除失败");
+  });
+}
+
 ui.channels.addEventListener("pointerdown", function (event) {
   const drop = event.target.closest("[data-drop-order]");
   if (drop) {
-    const id = drop.getAttribute("data-drop-order");
+    const id = drop.getAttribute("data-drop-order") || "";
+    const recordId = drop.getAttribute("data-record-id") || "";
+    if (recordId || id.indexOf("record:") === 0) {
+      dropLockRecord(
+        recordId || id.replace(/^record:/, ""),
+        drop.getAttribute("data-order-no") || "",
+        drop.getAttribute("data-patient-name") || ""
+      );
+      return;
+    }
     const channel = page.channels.find(function (item) {
       return item.id === id;
     });
@@ -1476,6 +2421,7 @@ function applyState(data) {
   ui.tokenState.textContent = data.pushTokenSet ? "已填写" : "未填写";
   page.channels = data.channels || [];
   page.hits = data.hits || [];
+  page.lockRecords = data.lockRecords || [];
   if (Object.prototype.hasOwnProperty.call(data, "monitorPaused")) {
     page.monitorPaused = Boolean(data.monitorPaused);
   }
@@ -1658,6 +2604,7 @@ function listen() {
       return channel;
     });
     page.hits = data.hits || [];
+    page.lockRecords = data.lockRecords || [];
     if (Object.prototype.hasOwnProperty.call(data, "monitorPaused")) {
       page.monitorPaused = Boolean(data.monitorPaused);
       paintMonitorPause();
@@ -1678,6 +2625,7 @@ function bootApp() {
   appBooted = true;
   authRedirecting = false;
   showAppShell();
+  ensureFreezeTick();
   loadAccounts().catch(function (error) {
     ui.loginAccount.textContent = error.message;
   });

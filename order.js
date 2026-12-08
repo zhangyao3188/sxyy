@@ -6,8 +6,6 @@ const { callApi } = require("./uhapi");
 const DATA_DIR = path.join(__dirname, "data");
 const ACCOUNT_FILE = path.join(DATA_DIR, "order-accounts.json");
 const RECORD_FILE = path.join(DATA_DIR, "order-records.json");
-const APP_ID = "wx2184acfbec0b5f08";
-
 let getEnv = function () {
   return require("./env");
 };
@@ -51,17 +49,10 @@ function resourceBrief(item) {
   ].filter(Boolean).join(" ");
 }
 
-function yybBase() {
-  return String((getEnv().yybBaseUrl || "http://8.148.75.17:12312")).replace(/\/+$/, "");
-}
-
-function appId() {
-  return String(getEnv().miniAppId || APP_ID);
-}
-
-const scans = new Map();
 const refreshing = new Map();
 let treatTypeCache = "";
+
+const AUTH_EXPIRED_MESSAGE = "登录已过期，请使用手机号密码重新登录";
 
 function readJson(file, fallback) {
   try {
@@ -88,29 +79,55 @@ function saveAccounts(data) {
   writeJson(ACCOUNT_FILE, data);
 }
 
+function hasStoredPassword(account) {
+  return Boolean(account && String(account.password || "").trim());
+}
+
+function needsPasswordRelogin(account) {
+  return Boolean(account) && !hasStoredPassword(account);
+}
+
+function accountPhone(account) {
+  const phone = normalizePhone(account && (account.phone || account.id));
+  return /^1\d{10}$/.test(phone) ? phone : "";
+}
+
 function publicAccount(account) {
   if (!account) return null;
+  const phone = accountPhone(account);
+  const missingPassword = needsPasswordRelogin(account);
+  // 已记住密码的掉线账号不在前端标成永久失效，后端会自动重登
+  const expired = missingPassword || (Boolean(account.scanExpired) && !hasStoredPassword(account));
   return {
     id: String(account.id),
-    nickname: account.nickname || "微信用户",
-    openid: maskOpenid(account.openid),
-    scanExpired: Boolean(account.scanExpired),
-    scanMessage: account.scanExpired ? (account.scanMessage || "微信登录已过期，请重新扫码") : "",
+    nickname: account.nickname || phone || "账号",
+    phone: phone,
+    phoneMasked: maskPhone(phone),
+    hasPassword: hasStoredPassword(account),
+    scanExpired: expired,
+    scanMessage: expired
+      ? (account.scanMessage || (missingPassword ? "请使用手机号密码重新登录" : AUTH_EXPIRED_MESSAGE))
+      : "",
     patients: (account.patients || []).map(publicPatient)
   };
 }
 
-function maskOpenid(value) {
-  const text = String(value || "");
-  if (text.length <= 6) return text ? "****" : "";
-  return text.slice(0, 3) + "****" + text.slice(-3);
+function maskPhone(value) {
+  const text = String(value || "").replace(/\D/g, "");
+  if (text.length < 7) return text ? "****" : "";
+  return text.slice(0, 3) + "****" + text.slice(-4);
+}
+
+function normalizePhone(value) {
+  return String(value || "").trim().replace(/\s+/g, "");
 }
 
 function publicPatient(person) {
   return {
     userid: person.userid,
     username: person.username || "",
-    userelation: person.userelation || ""
+    userelation: person.userelation || "",
+    canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null
   };
 }
 
@@ -170,14 +187,17 @@ function rememberAvatar(id, url) {
   saveAccounts(data);
 }
 
-async function avatarUrl(account) {
-  const saved = httpAvatar(account.avatar);
-  if (saved) return saved;
-  const record = await yybRequest("GET", "/wx/getuserinfo?ref=" + encodeURIComponent(String(account.id)), null, 15000);
-  const info = record && (record.user_info || record);
-  const url = httpAvatar(info && (info.head_img_url || info.head_url || info.headimgurl || info.avatar));
-  rememberAvatar(account.id, url);
-  return url;
+function pickAvatar(info) {
+  if (!info || typeof info !== "object") return "";
+  return httpAvatar(
+    info.headimg ||
+    info.headimgurl ||
+    info.head_img_url ||
+    info.head_url ||
+    info.pictureurl ||
+    info.avatar ||
+    info.photo
+  );
 }
 
 async function fetchAvatar(id) {
@@ -187,7 +207,7 @@ async function fetchAvatar(id) {
     error.status = 404;
     throw error;
   }
-  const url = await avatarUrl(account);
+  const url = httpAvatar(account.avatar);
   if (!url) {
     const error = new Error("没有头像");
     error.status = 404;
@@ -229,129 +249,6 @@ function upsertAccount(account) {
   return findAccount(id);
 }
 
-async function yybRequest(method, apiPath, body, timeoutMs) {
-  const headers = { Accept: "application/json" };
-  const token = String(getEnv().yybProtocolToken || "").trim();
-  if (token) headers.Authorization = "Bearer " + token;
-  if (body != null) headers["Content-Type"] = "application/json";
-  let response;
-  try {
-    response = await fetch(yybBase() + apiPath, {
-      method: method,
-      headers: headers,
-      body: body != null ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(timeoutMs || 20000)
-    });
-  } catch (error) {
-    if (error.name === "TimeoutError" || error.name === "AbortError") throw new Error("扫码服务响应超时");
-    throw new Error("扫码服务暂时不可用");
-  }
-  const text = await response.text();
-  let json = null;
-  try {
-    json = text ? JSON.parse(text) : null;
-  } catch (error) {
-    json = null;
-  }
-  if (!response.ok) {
-    const message = (json && (json.msg || json.message)) || "";
-    const data = json && json.data;
-    const scanExpired = Boolean(data && data.rescan_required) || /re-scan required|rescan_required|login_buffer expired|credentials expired|account expired/i.test(message);
-    const error = new Error(scanExpired ? "微信登录已过期，请重新扫码" : (message || "扫码服务请求失败"));
-    error.scanExpired = scanExpired;
-    throw error;
-  }
-  if (json && Object.prototype.hasOwnProperty.call(json, "data")) return json.data;
-  return json;
-}
-
-function startScan() {
-  return yybRequest("POST", "/wx/qrcodeauth?as_base64=true", { product: "appstore" }, 20000).then(function (qr) {
-    if (!qr || !qr.session_id) throw new Error("二维码生成失败");
-    const id = crypto.randomBytes(12).toString("hex");
-    scans.set(id, {
-      id: id,
-      yybSessionId: qr.session_id,
-      status: "pending",
-      message: "请使用微信扫一扫",
-      qrImage: qr.image_base64 || "",
-      account: null,
-      advancing: false,
-      expiresAt: Date.now() + 3 * 60 * 1000
-    });
-    return publicScan(scans.get(id));
-  });
-}
-
-function publicScan(session) {
-  return {
-    id: session.id,
-    status: session.status,
-    message: session.message,
-    qrImage: session.qrImage || "",
-    account: session.account ? publicAccount(session.account) : null
-  };
-}
-
-async function pollScan(id) {
-  const session = scans.get(id);
-  if (!session || session.expiresAt < Date.now()) {
-    scans.delete(id);
-    const error = new Error("二维码已过期，请刷新");
-    error.status = 404;
-    throw error;
-  }
-  if (session.status === "done" || session.status === "error") return publicScan(session);
-  if (session.advancing) return publicScan(session);
-  const poll = await yybRequest("GET", "/wx/qrcodeauth/" + encodeURIComponent(session.yybSessionId) + "/poll", null, 50000);
-  const status = (poll && poll.status) || "unknown";
-  if (status === "pending") {
-    session.status = "pending";
-    session.message = "请使用微信扫一扫";
-    return publicScan(session);
-  }
-  if (status === "scanned") {
-    session.status = "scanned";
-    session.message = "扫码成功，请在手机上确认";
-    return publicScan(session);
-  }
-  if (status === "authorized" || status === "confirmed") {
-    session.advancing = true;
-    session.status = "confirming";
-    session.message = "正在登录小程序…";
-    try {
-      const saved = await yybRequest("POST", "/wx/qrcodeauth/" + encodeURIComponent(session.yybSessionId) + "/confirm", {}, 30000);
-      const account = await exchangeTicket(saved);
-      session.account = account;
-      session.status = "done";
-      session.message = "登录成功";
-      return publicScan(session);
-    } catch (error) {
-      if (/buffer not ready|not ready/i.test(error.message || "")) {
-        session.status = "confirming";
-        session.message = "正在完成授权…";
-        return publicScan(session);
-      }
-      session.status = "error";
-      session.message = error.message || "登录失败";
-      return publicScan(session);
-    } finally {
-      session.advancing = false;
-    }
-  }
-  session.status = "error";
-  session.message = status === "expired" ? "二维码已过期，请刷新" : status === "cancelled" ? "已取消，请重新扫码" : "扫码未完成，请刷新后重试";
-  return publicScan(session);
-}
-
-function pickWxCode(data) {
-  const result = data && data.result != null ? data.result : data;
-  if (typeof result === "string" && result) return result;
-  if (result && typeof result.code === "string" && result.code) return result.code;
-  if (result && result.js_code) return result.js_code;
-  throw new Error("没有拿到小程序登录码");
-}
-
 function payloadOf(record) {
   const value = record && record.response;
   if (value && value.data && typeof value.data === "object") return value.data;
@@ -374,7 +271,9 @@ function asPeople(record) {
     return {
       userid: person.userid || person.id || "",
       username: person.username || person.name || "",
-      userelation: person.userelation || ""
+      userelation: person.userelation || "",
+      canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
+      hasRelation: Boolean(person.hasRelation)
     };
   }).filter(function (person) {
     return person.userid;
@@ -383,31 +282,305 @@ function asPeople(record) {
   });
 }
 
-async function exchangeTicket(saved) {
-  const ref = saved && (saved.id != null ? saved.id : saved.openid);
-  if (ref == null || ref === "") throw new Error("扫码账号没有保存成功");
-  const codePack = await yybRequest("POST", "/wxapp/getCode", { ref: String(ref), app_id: appId() }, 30000);
-  const code = pickWxCode(codePack);
-  const openRecord = await callApi("api", "v1/applets/wx/get/openid", { code: code });
-  const openId = pickField(openRecord, ["openid", "openId"]);
-  if (!openId) throw new Error("没有换到小程序 openid");
-  const loginRecord = await callApi("user", "api/v1/user/openid/login", { openId: openId });
+function remainingDeleteCount(people) {
+  const list = Array.isArray(people) ? people : [];
+  const self = list.find(function (person) {
+    return person.userelation === "本人";
+  });
+  if (self && self.canDeleteCount != null && !Number.isNaN(Number(self.canDeleteCount))) {
+    return Math.max(0, Number(self.canDeleteCount));
+  }
+  const withCount = list.find(function (person) {
+    return person.canDeleteCount != null && !Number.isNaN(Number(person.canDeleteCount));
+  });
+  if (withCount) return Math.max(0, Number(withCount.canDeleteCount));
+  return null;
+}
+
+function asOrderList(record) {
+  const response = record && record.response;
+  // 小程序取 response.result；部分接口同时带 data 数组，优先 result
+  if (response && Array.isArray(response.result)) return response.result;
+  if (response && Array.isArray(response.data)) return response.data;
+  if (response && response.data && Array.isArray(response.data.result)) return response.data.result;
+  if (response && response.data && Array.isArray(response.data.list)) return response.data.list;
+  const value = payloadOf(record);
+  if (Array.isArray(value)) return value;
+  if (value && Array.isArray(value.result)) return value.result;
+  if (value && Array.isArray(value.list)) return value.list;
+  if (value && Array.isArray(value.rows)) return value.rows;
+  return [];
+}
+
+function orderPagerMeta(record) {
+  const response = (record && record.response) || {};
+  const nested = response.data && typeof response.data === "object" && !Array.isArray(response.data) ? response.data : {};
+  return {
+    totalCount: Number(response.totalCount != null ? response.totalCount : nested.totalCount) || 0,
+    totalPageCount: Number(response.totalPageCount != null ? response.totalPageCount : nested.totalPageCount) || 0,
+    currentPageNo: Number(response.currentPageNo != null ? response.currentPageNo : nested.currentPageNo) || 0,
+    pageSize: Number(response.pageSize != null ? response.pageSize : nested.pageSize) || 0
+  };
+}
+
+const ORDER_STATE_TEXT = {
+  "0": "待就诊",
+  "1": "已取号",
+  "2": "爽约",
+  "3": "已取消",
+  "9": "无效",
+  "10": "待支付"
+};
+
+const PAY_STATE_TEXT = {
+  "1": "待支付",
+  "3": "已支付",
+  "4": "支付失败",
+  "5": "退费中",
+  "6": "退款中",
+  "7": "退费中",
+  "8": "退款中",
+  "9": "退款中",
+  "10": "退款中",
+  "11": "已退款",
+  "12": "退款中",
+  "98": "单据状态异常",
+  "99": "支付关闭",
+  "-3": "他人支付"
+};
+
+const DEFAULT_DOCTOR_AVATAR = "https://weixin.sxyygh.com/images/doctor_logo.png";
+
+function doctorAvatarUrl(item) {
+  const raw = item && (item.pictureurl || item.pictureUrl || item.docpictureurl || item.doctorpictureurl || item.headimg || item.avatar);
+  const text = String(raw || "").replace(/r-/g, "");
+  return /^https?:\/\//i.test(text) ? text : DEFAULT_DOCTOR_AVATAR;
+}
+
+function isUnpaidOrder(item, state, stateText, paystatus, paystate) {
+  if (String(item && item.endtreat) === "1") return false;
+  if (Number(item && item.isused) === 1) return false;
+  if (paystate === "1") return true;
+  if (paystatus === "0") return true;
+  if (state === "10") return true;
+  if (/待支付/.test(String(stateText || ""))) return true;
+  return false;
+}
+
+function visitStatusText(item, state) {
+  const endtreat = item && item.endtreat != null ? String(item.endtreat) : "";
+  const isused = Number(item && item.isused) === 1;
+  const surplus = item && item.surplusdate != null && item.surplusdate !== "" ? Number(item.surplusdate) : null;
+  if (endtreat === "1") return "停诊";
+  if (state === "3") return "已取消";
+  if (state === "2") return "爽约";
+  if (state === "9") return "无效";
+  if (state === "10") return "待支付";
+  if (state === "1" || isused) return "已就诊";
+  if (surplus != null && !Number.isNaN(surplus) && surplus < 0) return "已过期";
+  if (item && (item.statename || item.stateText || item.orderstatename)) {
+    return item.statename || item.stateText || item.orderstatename;
+  }
+  return ORDER_STATE_TEXT[state] || "";
+}
+
+function publicOrderItem(item) {
+  if (!item || typeof item !== "object") return null;
+  const state = item.state != null ? String(item.state) : (item.orderstate != null ? String(item.orderstate) : "");
+  const stateText = visitStatusText(item, state);
+  const paystatus = item.paystatus != null ? String(item.paystatus) : "";
+  const paystate = item.paystate != null ? String(item.paystate) : "";
+  const payStateText = PAY_STATE_TEXT[paystate] || "";
+  const fee = item.orderprice != null && item.orderprice !== ""
+    ? item.orderprice
+    : (item.price != null ? (Number(item.price) / 100).toFixed(2) : (item.totalfee != null ? item.totalfee : ""));
+  const surplusdate = item.surplusdate != null && item.surplusdate !== "" ? Number(item.surplusdate) : null;
+  return {
+    orderno: item.orderno || item.orderNo || "",
+    orderid: item.orderid != null ? String(item.orderid) : (item.orderId != null ? String(item.orderId) : ""),
+    doctorname: item.doctorname || item.doctorName || "",
+    workrank: item.workrank && String(item.workrank) !== "null" ? String(item.workrank) : "",
+    pictureurl: doctorAvatarUrl(item),
+    hospitalname: item.hospitalname || item.hospitalName || "",
+    hospitaluid: item.hospitaluid != null ? String(item.hospitaluid) : "",
+    deptname: item.deptname || item.deptName || "",
+    visitdate: item.visitdate || item.workdate || item.regdate || "",
+    weekinfo: item.weekinfo || "",
+    periodname: item.periodname || item.ampm || "",
+    starttime: item.starttime || item.regtime || "",
+    regid: item.regid != null && item.regid !== "" ? String(item.regid) : "",
+    admitaddress: item.admitaddress || item.noplace || "",
+    patientName: item.username || item.commonpeoplename || item.patientname || item.name || "",
+    paystatus: paystatus,
+    paystate: paystate,
+    payStateText: payStateText,
+    state: state,
+    stateText: stateText,
+    isused: Number(item.isused) === 1,
+    surplusdate: surplusdate != null && !Number.isNaN(surplusdate) ? surplusdate : null,
+    canCancel: isUnpaidOrder(item, state, stateText, paystatus, paystate),
+    canDelete: state === "3" || stateText === "已取消",
+    fee: fee != null ? String(fee) : ""
+  };
+}
+
+function orderIdentity(item) {
+  return String((item && (item.orderid || item.orderno || item.id)) || "");
+}
+
+function isHistoryOrderItem(item) {
+  if (!item) return false;
+  if (Number(item.isused) === 1) return true;
+  const state = item.state != null ? String(item.state) : "";
+  if (state && state !== "0" && state !== "10") return true;
+  if (item.surplusdate != null && item.surplusdate !== "" && Number(item.surplusdate) < 0) return true;
+  return false;
+}
+
+async function loginWithPassword(userName, password) {
+  const phone = normalizePhone(userName);
+  const pwd = String(password || "");
+  if (!/^1\d{10}$/.test(phone)) {
+    const error = new Error("请输入正确的手机号");
+    error.status = 400;
+    throw error;
+  }
+  if (!pwd) {
+    const error = new Error("请输入密码");
+    error.status = 400;
+    throw error;
+  }
+  const loginRecord = await callApi("user", "api/v1/user/password/login", {
+    userName: phone,
+    password: pwd
+  });
   const ticket = pickField(loginRecord, ["ticket"]);
-  if (!ticket) throw new Error("没有换到小程序登录票据");
+  if (!ticket) {
+    const message = (loginRecord && (loginRecord.msg || loginRecord.message)) || "登录失败";
+    throw new Error(message);
+  }
   const infoRecord = await callApi("user", "api/v1/user/getUserInfo", {}, null, { ticket: ticket });
   const info = payloadOf(infoRecord) || {};
   const peopleRecord = await callApi("patient", "app/commonpeople/getCommonpeoplesByharsuserId", {}, null, { ticket: ticket });
-  return upsertAccount({
-    id: String(ref),
-    openid: (saved && saved.openid) || openId,
-    nickname: (saved && (saved.nickname || saved.alias || saved.remark)) || info.username || "微信用户",
-    avatar: httpAvatar(saved && saved.avatar) || httpAvatar(findAccount(String(ref)) && findAccount(String(ref)).avatar),
+  const existing = findAccount(phone);
+  const avatar = pickAvatar(info) || httpAvatar(existing && existing.avatar);
+  const nickname = info.username || info.nickname || phone;
+  const account = upsertAccount({
+    id: phone,
+    phone: phone,
+    password: pwd,
+    nickname: nickname,
+    avatar: avatar,
     scanExpired: false,
     scanMessage: "",
     ticket: ticket,
-    userid: info.userid || info.userId || "",
+    userid: info.userid || info.userId || pickField(loginRecord, ["userid", "userId"]) || "",
+    openid: info.openid || info.openId || (existing && existing.openid) || "",
     patients: asPeople(peopleRecord),
     updatedAt: new Date().toISOString()
+  });
+  writeLoginLog("账号【" + (account.nickname || phone) + "】手机号密码登录成功");
+  return publicAccount(account);
+}
+
+async function listAccountOrders(accountId, options) {
+  const opts = options || {};
+  const pageNo = Math.max(1, Number(opts.currentPageNo) || 1);
+  const pageSize = Math.min(50, Math.max(1, Number(opts.pageSize) || 20));
+  const tab = String(opts.tab || "history") === "upcoming" ? "upcoming" : "history";
+  const hospitaluid = opts.hospitaluid != null ? String(opts.hospitaluid) : "";
+  return withTicket(accountId, async function (account) {
+    if (tab === "upcoming") {
+      const record = await callApi("patient", "app/harsUserinfo/queryAppointmentRec", {
+        hospitaluid: hospitaluid,
+        currentPageNo: pageNo,
+        pageSize: pageSize,
+        hosponline: 0,
+        state: 0
+      }, null, { ticket: account.ticket });
+      const items = asOrderList(record).map(publicOrderItem).filter(Boolean);
+      const pager = orderPagerMeta(record);
+      const hasMore = pager.totalPageCount > 0
+        ? pageNo < pager.totalPageCount
+        : (pager.totalCount > 0 ? pageNo * pageSize < pager.totalCount : items.length >= pageSize);
+      return {
+        tab: tab,
+        currentPageNo: pageNo,
+        pageSize: pageSize,
+        totalCount: pager.totalCount || items.length,
+        totalPageCount: pager.totalPageCount,
+        accountId: String(account.id),
+        accountName: account.nickname || account.phone || "账号",
+        items: items,
+        hasMore: hasMore
+      };
+    }
+
+    // 历史：对齐小程序 orderHistory，并合并预约列表中的过期/已用号记录，避免漏掉已就诊
+    const historyBody = {
+      hosponline: 0,
+      hospitaluid: hospitaluid,
+      currentPageNo: pageNo,
+      pageSize: pageSize,
+      mainid: account.userid || ""
+    };
+    const historyRecord = await callApi(
+      "patient",
+      "app/harsUserinfo/orderHistory",
+      historyBody,
+      null,
+      { ticket: account.ticket }
+    );
+    const merged = new Map();
+    asOrderList(historyRecord).forEach(function (item) {
+      const key = orderIdentity(item);
+      if (key) merged.set(key, item);
+    });
+
+    if (pageNo === 1) {
+      try {
+        const recRecord = await callApi("patient", "app/harsUserinfo/queryAppointmentRec", {
+          hospitaluid: hospitaluid,
+          currentPageNo: 1,
+          pageSize: Math.max(pageSize, 50),
+          hosponline: 0
+        }, null, { ticket: account.ticket });
+        asOrderList(recRecord).filter(isHistoryOrderItem).forEach(function (item) {
+          const key = orderIdentity(item);
+          if (!key) return;
+          if (!merged.has(key)) merged.set(key, item);
+          else {
+            const prev = merged.get(key) || {};
+            merged.set(key, Object.assign({}, prev, item, {
+              isused: prev.isused != null ? prev.isused : item.isused,
+              surplusdate: prev.surplusdate != null ? prev.surplusdate : item.surplusdate
+            }));
+          }
+        });
+      } catch (error) {
+        // 补充源失败时仍返回 orderHistory
+      }
+    }
+
+    const rawItems = Array.from(merged.values()).sort(function (a, b) {
+      return String(b.visitdate || "").localeCompare(String(a.visitdate || ""));
+    });
+    const items = rawItems.map(publicOrderItem).filter(Boolean);
+    const pager = orderPagerMeta(historyRecord);
+    const hasMore = pager.totalPageCount > 0
+      ? pageNo < pager.totalPageCount
+      : (pager.totalCount > items.length ? pageNo * pageSize < pager.totalCount : false);
+    return {
+      tab: tab,
+      currentPageNo: pageNo,
+      pageSize: pageSize,
+      totalCount: Math.max(pager.totalCount || 0, items.length),
+      totalPageCount: pager.totalPageCount,
+      accountId: String(account.id),
+      accountName: account.nickname || account.phone || "账号",
+      items: items,
+      hasMore: hasMore
+    };
   });
 }
 
@@ -424,17 +597,18 @@ function writeLoginLog(text) {
 
 function accountName(id) {
   const account = findAccount(id);
-  return (account && account.nickname) || "微信用户";
+  return (account && (account.nickname || account.phone)) || "账号";
 }
 
-function markScanExpired(id) {
+function markScanExpired(id, message) {
   const data = accountStore();
   const found = data.accounts.find(function (item) {
     return String(item.id) === String(id);
   });
-  if (!found || found.scanExpired) return;
+  if (!found) return;
   found.scanExpired = true;
-  found.scanMessage = "微信登录已过期，请重新扫码";
+  found.scanMessage = message || AUTH_EXPIRED_MESSAGE;
+  found.ticket = "";
   saveAccounts(data);
 }
 
@@ -442,17 +616,33 @@ async function refreshAccount(id) {
   const key = String(id);
   if (refreshing.has(key)) return refreshing.get(key);
   const saved = findAccount(key) || {};
-  const job = exchangeTicket({ id: key, openid: saved.openid, nickname: saved.nickname })
-    .then(function (account) {
-      writeLoginLog("微信账号【" + (account.nickname || accountName(key)) + "】小程序登录已过期，已通过扫码账号重新获取登录信息");
-      return account;
-    })
+  const phone = normalizePhone(saved.phone || saved.id);
+  const password = String(saved.password || "");
+  const job = (async function () {
+    if (!phone || !password) {
+      const error = new Error(AUTH_EXPIRED_MESSAGE);
+      error.scanExpired = true;
+      throw error;
+    }
+    await loginWithPassword(phone, password);
+    const account = findAccount(phone);
+    if (!account || !account.ticket) throw new Error("重新登录失败");
+    writeLoginLog("账号【" + (account.nickname || accountName(key)) + "】登录票据已过期，已通过手机号密码重新登录");
+    return account;
+  })()
     .catch(function (error) {
       if (error && error.scanExpired) {
         markScanExpired(key);
-        writeLoginLog("微信账号【" + accountName(key) + "】扫码登录已过期，需要重新扫码");
+        writeLoginLog("账号【" + accountName(key) + "】登录已过期，需要重新登录");
       } else {
-        writeLoginLog("微信账号【" + accountName(key) + "】重新获取小程序登录失败：" + ((error && error.message) || "未知错误"));
+        const badPassword = /密码错误|账号不存在|用户不存在|登录失败|参数验证失败/i.test((error && error.message) || "");
+        if (badPassword) {
+          markScanExpired(key, "账号密码无效，请重新登录");
+          error.scanExpired = true;
+          writeLoginLog("账号【" + accountName(key) + "】重新登录失败：" + ((error && error.message) || "未知错误"));
+        } else {
+          writeLoginLog("账号【" + accountName(key) + "】重新登录失败：" + ((error && error.message) || "未知错误"));
+        }
       }
       throw error;
     })
@@ -466,8 +656,16 @@ async function refreshAccount(id) {
 async function accountTicket(id) {
   let account = findAccount(id);
   if (!account) throw new Error("请先登录下单账号");
-  if (account.scanExpired) {
-    const error = new Error(account.scanMessage || "微信登录已过期，请重新扫码");
+  // 掉线/无票时，优先用已记住的手机号密码自动重登
+  if ((account.scanExpired || !account.ticket) && hasStoredPassword(account)) {
+    account = await refreshAccount(account.id);
+    return account;
+  }
+  if (account.scanExpired || needsPasswordRelogin(account)) {
+    const error = new Error(
+      account.scanMessage ||
+      (needsPasswordRelogin(account) ? "请使用手机号密码重新登录" : AUTH_EXPIRED_MESSAGE)
+    );
     error.scanExpired = true;
     throw error;
   }
@@ -481,6 +679,7 @@ async function withTicket(id, run) {
     return await run(account);
   } catch (error) {
     if (!(error && error.auth)) throw error;
+    if (!hasStoredPassword(account)) throw error;
     account = await refreshAccount(account.id);
     return run(account);
   }
@@ -521,14 +720,14 @@ async function checkAllOnline() {
       const result = await checkOnline(ids[i]);
       results.push({
         id: ids[i],
-        nickname: (result.account && result.account.nickname) || before.nickname || "微信用户",
+        nickname: (result.account && result.account.nickname) || before.nickname || before.phone || "账号",
         state: result.state,
         message: result.state === "reacquired" ? "掉线已重新获取" : "在线"
       });
     } catch (error) {
       results.push({
         id: ids[i],
-        nickname: before.nickname || "微信用户",
+        nickname: before.nickname || before.phone || "账号",
         state: error && error.scanExpired ? "expired" : "failed",
         message: (error && error.message) || "验证失败"
       });
@@ -544,13 +743,18 @@ async function checkOnline(id) {
     error.status = 400;
     throw error;
   }
-  if (account.ticket) {
+  if (account.ticket && !account.scanExpired) {
     try {
       const people = await loadPeople(account);
       return { state: "online", account: storePeople(account.id, people) };
     } catch (error) {
       if (!(error && error.auth)) throw error;
     }
+  }
+  if (!hasStoredPassword(account)) {
+    const error = new Error(account.scanMessage || AUTH_EXPIRED_MESSAGE);
+    error.scanExpired = true;
+    throw error;
   }
   const refreshed = await refreshAccount(account.id);
   const people = await loadPeople(refreshed);
@@ -707,7 +911,7 @@ function normalizeTargets(input) {
   return patients.map(function (person) {
     return {
       accountId: String(account.id),
-      accountName: account.nickname || "微信用户",
+      accountName: accountPhone(account) || account.phone || account.nickname || "账号",
       patientId: person.userid,
       patientName: person.username,
       userelation: person.userelation,
@@ -819,11 +1023,38 @@ function appendRecord(record) {
 }
 
 function isStockError(message) {
-  return /约满|挂满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效/.test(String(message || ""));
+  return /约满|挂满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效|操作太频繁|请稍后再|稍后再试|稍后重试|请求过多|访问频繁|too many|try again/i.test(String(message || ""));
 }
 
 function isDuplicateOrderError(message) {
   return /已有.*订单|存在.*订单|未支付|待支付|重复.*预约|重复.*挂号|请勿重复|已经预约|已预约该|已挂过|同一.*医生|已有号/.test(String(message || ""));
+}
+
+function isDeptQuotaError(message) {
+  return /一天内.*本科室一次|只可以预约本科室一次|一日内.*本科室|本科室一次/.test(String(message || ""));
+}
+
+const LOCK_COOLDOWN_MS = 3 * 60 * 1000;
+
+function getLockCooldownMs() {
+  return LOCK_COOLDOWN_MS;
+}
+
+function lockCooldownRemaining(person, work) {
+  if (!person || !person.lockedAt) return 0;
+  const lockedAt = Date.parse(person.lockedAt);
+  if (!lockedAt || Number.isNaN(lockedAt)) return 0;
+  const left = LOCK_COOLDOWN_MS - (Date.now() - lockedAt);
+  if (left <= 0) return 0;
+  const slot = person.lockedSlot || {};
+  if (!work) return left;
+  if (dayText(slot.workdate) !== dayText(work.workdate)) return 0;
+  if (String(slot.periodname || "") !== String(work.periodname || "")) return 0;
+  return left;
+}
+
+function inLockCooldown(person, work) {
+  return lockCooldownRemaining(person, work) > 0;
 }
 
 function rememberLockSuccess(person) {
@@ -841,14 +1072,18 @@ function isCaptchaSignal(message, data) {
 function lockStop(orders) {
   const list = orders || [];
   if (!list.length) return { stop: false, blocked: false };
-  // 已锁号仍继续监控下单（订单可能过期未支付）；仅全部非库存阻断时才停止
-  const pending = list.some(function (item) {
+  // 已锁号仍继续监控（订单可能过期未支付）；只在「未锁号目标全部被非库存阻断」时停止
+  const unlocked = list.filter(function (item) {
+    return !item.locked && !item.orderNo && !item.lockedAt;
+  });
+  if (!unlocked.length) return { stop: false, blocked: false };
+  const pending = unlocked.some(function (item) {
     return !item.blocked;
   });
   if (pending) return { stop: false, blocked: false };
   return {
     stop: true,
-    blocked: list.some(function (item) {
+    blocked: unlocked.some(function (item) {
       return item.blocked;
     })
   };
@@ -953,8 +1188,8 @@ async function lockPerson(channel, person, point, signal, flow) {
         } catch (refreshError) {
           if (refreshError && refreshError.name === "AbortError") throw refreshError;
           if (refreshError && refreshError.scanExpired) {
-            if (flow) flow.push(orderFlowLine("重新换票失败：微信登录已过期，请重新扫码"));
-            attempts.push({ ok: false, message: refreshError.message || "微信登录已过期，请重新扫码", at: new Date().toISOString() });
+            if (flow) flow.push(orderFlowLine("重新登录失败：" + AUTH_EXPIRED_MESSAGE));
+            attempts.push({ ok: false, message: refreshError.message || AUTH_EXPIRED_MESSAGE, at: new Date().toISOString() });
             return attempts;
           }
           throw refreshError;
@@ -963,8 +1198,8 @@ async function lockPerson(channel, person, point, signal, flow) {
         continue;
       }
       if (error && error.scanExpired) {
-        if (flow) flow.push(orderFlowLine("下单中断：微信登录已过期，请重新扫码"));
-        attempts.push({ ok: false, message: error.message || "微信登录已过期，请重新扫码", at: new Date().toISOString() });
+        if (flow) flow.push(orderFlowLine("下单中断：" + AUTH_EXPIRED_MESSAGE));
+        attempts.push({ ok: false, message: error.message || AUTH_EXPIRED_MESSAGE, at: new Date().toISOString() });
         return attempts;
       }
       const message = error.message || "锁号失败";
@@ -976,6 +1211,14 @@ async function lockPerson(channel, person, point, signal, flow) {
         requestedAt: requestedAt
       });
       if (captcha && flow) flow.push(orderFlowLine("检测到验证码信号，按策略继续重试（不传验证码）"));
+      if (!captcha && isDeptQuotaError(message)) {
+        // 一天内本科室限约：可能是未支付占用名额，不阻断、不停监控，继续轮询
+        person.blocked = false;
+        person.blockReason = "";
+        if (rememberLockSuccess(person)) person.locked = true;
+        if (flow) flow.push(orderFlowLine("检测到本科室当日限约，继续监控轮询（可能未支付占用）：" + message));
+        return attempts;
+      }
       if (!captcha && isDuplicateOrderError(message)) {
         // 已有未支付/重复预约：视为仍持有成功单，保留已成功展示并继续监控
         person.locked = true;
@@ -986,9 +1229,15 @@ async function lockPerson(channel, person, point, signal, flow) {
         return attempts;
       }
       if (!captcha && !isStockError(message)) {
-        // 真正的非库存失败才阻断；已成功过的记录仍保留给「已成功」展示
-        if (!rememberLockSuccess(person)) person.locked = false;
-        else person.locked = true;
+        // 已经锁号成功后的续抢失败：绝不阻断，避免「已成功」被冲掉并停止监控
+        if (rememberLockSuccess(person)) {
+          person.locked = true;
+          person.blocked = false;
+          person.blockReason = "";
+          if (flow) flow.push(orderFlowLine("已锁号成功，续抢失败不阻断并继续监控：" + message));
+          return attempts;
+        }
+        person.locked = false;
         person.blocked = true;
         person.blockReason = message;
         if (flow) flow.push(orderFlowLine("非库存失败，标记阻断：" + message));
@@ -1071,7 +1320,7 @@ async function lockOpened(channel, opened, helpers) {
     }
     rescan = true;
     available = [];
-    flow.push(orderFlowLine("拉取号位列表：失败 微信登录已过期，请重新扫码"));
+    flow.push(orderFlowLine("拉取号位列表：失败 " + AUTH_EXPIRED_MESSAGE));
   }
   const bookable = available.filter(function (entry) {
     return Number(entry.item.state) === 0 && entry.item.starttime;
@@ -1134,6 +1383,7 @@ async function lockOpened(channel, opened, helpers) {
   let orderAt = "";
   const racers = [];
   const skipNotes = [];
+  let cooldownOnly = false;
   orders.forEach(function (person) {
     if (person.blocked) {
       skipNotes.push((person.patientName || "") + "已阻断");
@@ -1145,16 +1395,33 @@ async function lockOpened(channel, opened, helpers) {
       skipNotes.push((person.patientName || "") + "账号过期");
       return;
     }
-    const periods = opened.filter(function (work) {
+    const matchedPeriods = opened.filter(function (work) {
       return wantsPeriod(person, work);
     }).slice().sort(function (a, b) {
       const diff = Number(b.availablecount || 0) - Number(a.availablecount || 0);
       if (diff) return diff;
       return workKey(a).localeCompare(workKey(b));
     });
-    if (!periods.length) {
+    if (!matchedPeriods.length) {
       skipNotes.push((person.patientName || "") + "无匹配时段");
       return;
+    }
+    const coolPeriods = [];
+    const periods = matchedPeriods.filter(function (work) {
+      if (!inLockCooldown(person, work)) return true;
+      coolPeriods.push(work);
+      return false;
+    });
+    if (!periods.length) {
+      cooldownOnly = true;
+      const secs = Math.ceil(lockCooldownRemaining(person, coolPeriods[0]) / 1000);
+      skipNotes.push((person.patientName || "") + "锁单成功冷却中(" + secs + "s)跳过下单");
+      return;
+    }
+    if (coolPeriods.length) {
+      skipNotes.push((person.patientName || "") + "部分时段冷却中跳过：" + coolPeriods.map(function (work) {
+        return dayText(work.workdate) + (work.periodname || "");
+      }).join("/"));
     }
     // secured 仅表示本轮已抢到，已锁号就诊人仍会进入候选继续抢
     racers.push({
@@ -1175,11 +1442,25 @@ async function lockOpened(channel, opened, helpers) {
           return dayText(work.workdate) + work.periodname + "(余号" + (work.availablecount || 0) + ")";
         }).join("/");
       }).join("；")
-      : "无可用就诊人")
+      : (cooldownOnly ? "冷却期内跳过下单" : "无可用就诊人"))
   ));
   const openKey = opened.map(function (work) {
     return dayText(work.workdate) + "|" + String(work.periodname || "");
   }).sort().join(",");
+  if (!racers.length && cooldownOnly) {
+    flow.push(orderFlowLine("结束下单流程：锁单成功 3 分钟内同医生同就诊人同时段不重复下单，仅保留有号推送"));
+    writeOrderFlow(flow);
+    return {
+      handled: true,
+      stop: false,
+      blocked: false,
+      openKey: openKey,
+      orderAt: "",
+      cooldownOnly: true,
+      rescan: rescan,
+      results: []
+    };
+  }
   let active = racers.slice();
   let guard = racers.reduce(function (sum, racer) {
     return sum + racer.periods.length;
@@ -1282,6 +1563,7 @@ async function lockOpened(channel, opened, helpers) {
       accountName: racer.person.accountName,
       patientName: racer.person.patientName,
       doctorName: doctorName,
+      pictureurl: (channel.doctor && channel.doctor.pictureurl) || "",
       hospitalname: point.hospitalname || "",
       deptname: point.deptname || "",
       workdate: point.workdate || "",
@@ -1310,6 +1592,7 @@ async function lockOpened(channel, opened, helpers) {
     blocked: done.blocked,
     openKey: openKey,
     orderAt: orderAt,
+    cooldownOnly: false,
     rescan: rescan || orders.some(function (person) {
       const account = findAccount(person.accountId);
       return Boolean(account && account.scanExpired);
@@ -1330,14 +1613,24 @@ function publicOrder(order) {
   const account = findAccount(order.accountId);
   const slot = order.lockedSlot || {};
   const locked = Boolean(order.locked || order.orderNo || order.lockedAt || order.lockedSlot);
+  const lockedAt = lockedMoment(order);
+  const cooldownLeftMs = locked
+    ? lockCooldownRemaining(Object.assign({}, order, { lockedAt: lockedAt || order.lockedAt }), null)
+    : 0;
+  const phone = accountPhone(account) || accountPhone({ phone: order.accountId, id: order.accountId }) || "";
   return {
     accountId: order.accountId || "",
-    accountName: (account && account.nickname) || order.accountName || "",
+    accountName: phone || order.accountName || "",
+    accountPhone: phone,
     patientId: order.patientId || "",
     patientName: order.patientName || "",
     userelation: order.userelation || "",
     locked: locked,
-    lockedAt: lockedMoment(order),
+    lockedAt: lockedAt,
+    cooldownLeftMs: cooldownLeftMs,
+    cooldownUntil: cooldownLeftMs > 0 && lockedAt
+      ? new Date(Date.parse(lockedAt) + LOCK_COOLDOWN_MS).toISOString()
+      : "",
     lockedSlot: (locked || order.lockedSlot) ? {
       hospitalname: slot.hospitalname || "",
       deptname: slot.deptname || "",
@@ -1398,6 +1691,16 @@ function logoutAdmin(req) {
   if (matched) adminSessions.delete(matched[1]);
 }
 
+function extractOrderNo(attempts) {
+  const hit = (attempts || []).find(function (item) {
+    return item && item.ok;
+  });
+  if (!hit) return "";
+  const text = String(hit.message || "");
+  const matched = text.match(/\b([A-Z]?\d{10,})\b/) || text.match(/锁号成功\s+(\S+)/);
+  return matched ? matched[1] : "";
+}
+
 function listRecords() {
   return readRecords().map(function (item) {
     return {
@@ -1418,6 +1721,389 @@ function listRecords() {
   });
 }
 
+function listSuccessLocks() {
+  return readRecords().filter(function (item) {
+    return Boolean(item && item.success);
+  }).map(function (item) {
+    return {
+      id: item.id || "",
+      lockedAt: item.at || "",
+      accountName: item.accountName || "",
+      patientName: item.patientName || "",
+      doctorName: item.doctorName || "",
+      pictureurl: item.pictureurl || "",
+      orderNo: extractOrderNo(item.attempts),
+      lockedSlot: {
+        hospitalname: item.hospitalname || "",
+        deptname: item.deptname || "",
+        workdate: item.workdate || "",
+        periodname: item.periodname || "",
+        starttime: item.starttime || ""
+      }
+    };
+  });
+}
+
+function backfillDoctorPicture(doctorName, pictureurl) {
+  const name = String(doctorName || "").trim();
+  const url = String(pictureurl || "").trim();
+  if (!name || !url) return 0;
+  const records = readRecords();
+  let changed = 0;
+  records.forEach(function (item) {
+    if (!item || !item.success) return;
+    if (String(item.doctorName || "").trim() !== name) return;
+    if (item.pictureurl) return;
+    item.pictureurl = url;
+    changed += 1;
+  });
+  if (changed) writeJson(RECORD_FILE, { records: records });
+  return changed;
+}
+
+function removeSuccessLock(options) {
+  const opts = options || {};
+  const id = String(opts.id || "").trim();
+  const orderNo = String(opts.orderNo || "").trim();
+  if (!id && !orderNo) {
+    const error = new Error("缺少成功记录");
+    error.status = 400;
+    throw error;
+  }
+  const records = readRecords();
+  const next = records.filter(function (item) {
+    if (!item || !item.success) return true;
+    if (id && String(item.id || "") === id) return false;
+    if (orderNo && extractOrderNo(item.attempts) === orderNo) return false;
+    return true;
+  });
+  if (next.length === records.length) {
+    const error = new Error("成功记录不存在或已删除");
+    error.status = 404;
+    throw error;
+  }
+  writeJson(RECORD_FILE, { records: next });
+  return { ok: true, records: listSuccessLocks() };
+}
+
+const CANCEL_REASONS = [
+  "已寻求其他就医方式",
+  "预约错了时间",
+  "有事没时间去就诊",
+  "其他"
+];
+
+function cancelReasons() {
+  return CANCEL_REASONS.slice();
+}
+
+function asAreaList(record) {
+  const value = payloadOf(record);
+  if (Array.isArray(value)) return value;
+  if (value && Array.isArray(value.list)) return value.list;
+  if (value && Array.isArray(value.result)) return value.result;
+  return [];
+}
+
+async function queryAreas(accountId, parentId) {
+  // 地区字典接口不依赖 ticket；有账号时仍带上 ticket，兼容服务端校验
+  let ticket = "";
+  try {
+    const account = accountId ? findAccount(accountId) : null;
+    if (account && account.ticket && !account.scanExpired) ticket = account.ticket;
+  } catch (error) {}
+  const body = {};
+  if (parentId != null && String(parentId) !== "") body.parentid = parentId;
+  const record = await callApi(
+    "patient",
+    "harscommarea/queryareaallinfo",
+    body,
+    null,
+    ticket ? { ticket: ticket } : {}
+  );
+  return {
+    parentId: parentId == null ? "" : String(parentId),
+    areas: asAreaList(record).map(function (item) {
+      return {
+        areaid: item.areaid != null ? String(item.areaid) : "",
+        areaname: item.areaname || item.name || ""
+      };
+    }).filter(function (item) {
+      return item.areaid && item.areaname;
+    })
+  };
+}
+
+function validateIdCard18(value) {
+  const id = String(value || "").trim().toUpperCase();
+  if (!/^\d{17}[\dX]$/.test(id)) return false;
+  const weights = [7, 9, 10, 5, 8, 4, 2, 1, 6, 3, 7, 9, 10, 5, 8, 4, 2];
+  const codes = ["1", "0", "X", "9", "8", "7", "6", "5", "4", "3", "2"];
+  let sum = 0;
+  for (let i = 0; i < 17; i++) sum += Number(id.charAt(i)) * weights[i];
+  return codes[sum % 11] === id.charAt(17);
+}
+
+function sexFromIdCard(idcard) {
+  const id = String(idcard || "");
+  if (id.length < 17) return { usersex: "", usersexname: "" };
+  const female = Number(id.charAt(16)) % 2 === 0;
+  return {
+    usersex: female ? "2" : "1",
+    usersexname: female ? "女" : "男"
+  };
+}
+
+function birthFromIdCard(idcard) {
+  const id = String(idcard || "");
+  if (id.length < 14) return "";
+  return id.slice(6, 10) + "-" + id.slice(10, 12) + "-" + id.slice(12, 14);
+}
+
+function ageFromBirthdate(birthdate) {
+  const match = String(birthdate || "").match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (!match) return 0;
+  const birth = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  const now = new Date();
+  let age = now.getFullYear() - birth.getFullYear();
+  const beforeBirthday =
+    now.getMonth() < birth.getMonth() ||
+    (now.getMonth() === birth.getMonth() && now.getDate() < birth.getDate());
+  if (beforeBirthday) age -= 1;
+  return Math.max(age, 1);
+}
+
+async function cancelOrder(accountId, options) {
+  const opts = options || {};
+  const orderid = String(opts.orderid || "").trim();
+  const cancelreason = String(opts.cancelreason || "").trim() || CANCEL_REASONS[0];
+  if (!orderid) {
+    const error = new Error("缺少订单号");
+    error.status = 400;
+    throw error;
+  }
+  return withTicket(accountId, async function (account) {
+    const userid = account.userid || "";
+    if (!userid) throw new Error("账号缺少用户ID，请重新登录");
+    const record = await callApi("patient", "order/cancel", {
+      cancelreason: cancelreason,
+      orderid: orderid,
+      userid: userid
+    }, null, { ticket: account.ticket });
+    const payload = payloadOf(record) || record.response || {};
+    const code = payload.code != null ? Number(payload.code) : (record.response && record.response.code);
+    const message = payload.msg || payload.message || (record.response && record.response.msg) || "";
+    if (code != null && code !== 1 && code !== 200) {
+      throw new Error(message || "取消失败");
+    }
+    return {
+      ok: true,
+      message: message || "取消成功",
+      orderid: orderid
+    };
+  });
+}
+
+async function deleteOrder(accountId, options) {
+  const opts = options || {};
+  const orderid = String(opts.orderid || "").trim();
+  if (!orderid) {
+    const error = new Error("缺少订单号");
+    error.status = 400;
+    throw error;
+  }
+  return withTicket(accountId, async function (account) {
+    const userid = account.userid || "";
+    if (!userid) throw new Error("账号缺少用户ID，请重新登录");
+    const record = await callApi("patient", "app/appointmentrecord/del", {
+      orderid: orderid,
+      userid: userid
+    }, null, { ticket: account.ticket });
+    const payload = payloadOf(record) || record.response || {};
+    const code = payload.code != null ? Number(payload.code) : (record.response && record.response.code);
+    const message = payload.msg || payload.message || (record.response && record.response.msg) || "";
+    if (code != null && code !== 1 && code !== 200) {
+      throw new Error(message || "删除失败");
+    }
+    return {
+      ok: true,
+      message: message || "删除成功",
+      orderid: orderid
+    };
+  });
+}
+
+async function addPatient(accountId, input) {
+  const raw = input || {};
+  const username = String(raw.username || "").trim();
+  const idcard = String(raw.idcard || "").trim().toUpperCase();
+  const phone = normalizePhone(raw.phone);
+  const userelation = String(raw.userelation || "其他").trim() || "其他";
+  const address = String(raw.address || "").replace(/\s+/g, "");
+  const addrprovince = String(raw.addrprovince || "").trim();
+  const addrcity = String(raw.addrcity || "").trim();
+  const addrcountry = String(raw.addrcountry || "").trim();
+  const addrtown = String(raw.addrtown || "").trim();
+  const provinceid = String(raw.provinceid || "").trim();
+  const cityid = String(raw.cityid || "").trim();
+  const countryid = String(raw.countryid || "").trim();
+  const townid = String(raw.townid || "").trim();
+
+  if (!username) {
+    const error = new Error("请输入姓名");
+    error.status = 400;
+    throw error;
+  }
+  if (!validateIdCard18(idcard)) {
+    const error = new Error("请输入正确的身份证号");
+    error.status = 400;
+    throw error;
+  }
+  if (!/^1\d{10}$/.test(phone)) {
+    const error = new Error("请输入正确的手机号");
+    error.status = 400;
+    throw error;
+  }
+  if (!addrprovince || !addrcity || !addrcountry || !addrtown) {
+    const error = new Error("请选择现居地址");
+    error.status = 400;
+    throw error;
+  }
+  if (!address) {
+    const error = new Error("请输入详细地址");
+    error.status = 400;
+    throw error;
+  }
+  if (!/^[0-9a-zA-Z\u4e00-\u9fa5]+$/.test(address)) {
+    const error = new Error("详细地址只允许输入中文、字母和数字");
+    error.status = 400;
+    throw error;
+  }
+
+  const sex = sexFromIdCard(idcard);
+  const birthdate = birthFromIdCard(idcard);
+  const age = ageFromBirthdate(birthdate);
+  if (age < 16) {
+    const error = new Error("请输入正确的成人信息(>16岁)");
+    error.status = 400;
+    throw error;
+  }
+
+  const body = {
+    username: username,
+    userelation: userelation,
+    idtype: 1,
+    idtypeText: "身份证",
+    idcard: idcard,
+    phone: phone,
+    address: address,
+    addrprovince: addrprovince,
+    addrcity: addrcity,
+    addrcountry: addrcountry,
+    addrtown: addrtown,
+    addrvillage: String(raw.addrvillage || "").trim(),
+    provinceid: provinceid,
+    cityid: cityid,
+    countryid: countryid,
+    townid: townid,
+    usersex: sex.usersex,
+    usersexname: sex.usersexname,
+    birthdate: birthdate,
+    age: age,
+    ptype: 1
+  };
+
+  return withTicket(accountId, async function (account) {
+    const record = await callApi("patient", "app/commonpeople/insert", body, null, { ticket: account.ticket });
+    const payload = payloadOf(record);
+    const people = await loadPeople(account);
+    const accountPublic = storePeople(account.id, people);
+    let message = "添加成功";
+    if (typeof payload === "string" && payload) message = payload;
+    else if (payload && (payload.msg || payload.message)) message = payload.msg || payload.message;
+    return {
+      ok: true,
+      message: message,
+      account: accountPublic,
+      patients: accountPublic.patients || []
+    };
+  });
+}
+
+async function removePatient(accountId, patientUserId, options) {
+  const opts = options || {};
+  const userid = String(patientUserId || "").trim();
+  if (!userid) {
+    const error = new Error("缺少就诊人");
+    error.status = 400;
+    throw error;
+  }
+  return withTicket(accountId, async function (account) {
+    const people = account.patients || await loadPeople(account);
+    const left = remainingDeleteCount(people);
+    if (left === 0) {
+      const error = new Error("本月删除就诊人次数已达上限2次，无法删除就诊人");
+      error.status = 400;
+      throw error;
+    }
+    const target = people.find(function (person) {
+      return String(person.userid) === userid;
+    });
+    if (!target) {
+      const error = new Error("就诊人不存在或已删除");
+      error.status = 404;
+      throw error;
+    }
+
+    const record = await callApi("patient", "app/commonpeople/deleteAndQuery", {
+      userid: userid
+    }, null, { ticket: account.ticket });
+    const payload = payloadOf(record) || {};
+    const hasRelation = Boolean(payload.hasRelation);
+    let cardDeleted = false;
+    if (hasRelation && opts.deleteCard === true) {
+      try {
+        await callApi("patient", "app/commonpeople/deleteEHealthCard", {
+          userid: userid
+        }, null, { ticket: account.ticket });
+        cardDeleted = true;
+      } catch (error) {
+        // 就诊人已删，电子卡清理失败不阻断主流程
+      }
+    }
+
+    const refreshed = await loadPeople(account);
+    const accountPublic = storePeople(account.id, refreshed);
+    let message = "删除成功";
+    if (typeof payload === "string" && payload) message = payload;
+    else if (payload.msg || payload.message) message = payload.msg || payload.message;
+    return {
+      ok: true,
+      message: message,
+      hasRelation: hasRelation,
+      cardDeleted: cardDeleted,
+      removedUserId: userid,
+      account: accountPublic,
+      patients: accountPublic.patients || []
+    };
+  });
+}
+
+async function removePatientCard(accountId, patientUserId) {
+  const userid = String(patientUserId || "").trim();
+  if (!userid) {
+    const error = new Error("缺少就诊人");
+    error.status = 400;
+    throw error;
+  }
+  return withTicket(accountId, async function (account) {
+    await callApi("patient", "app/commonpeople/deleteEHealthCard", {
+      userid: userid
+    }, null, { ticket: account.ticket });
+    return { ok: true, message: "电子就诊卡已删除", userid: userid };
+  });
+}
+
 module.exports = {
   configure: configure,
   listAccounts: listAccounts,
@@ -1427,8 +2113,15 @@ module.exports = {
   checkOnline: checkOnline,
   checkAllOnline: checkAllOnline,
   fetchAvatar: fetchAvatar,
-  startScan: startScan,
-  pollScan: pollScan,
+  loginWithPassword: loginWithPassword,
+  listAccountOrders: listAccountOrders,
+  cancelOrder: cancelOrder,
+  deleteOrder: deleteOrder,
+  cancelReasons: cancelReasons,
+  queryAreas: queryAreas,
+  addPatient: addPatient,
+  removePatient: removePatient,
+  removePatientCard: removePatientCard,
   loadResources: loadResources,
   normalizeTargets: normalizeTargets,
   mergeTargets: mergeTargets,
@@ -1437,5 +2130,10 @@ module.exports = {
   loginAdmin: loginAdmin,
   adminCookie: adminCookie,
   logoutAdmin: logoutAdmin,
-  listRecords: listRecords
+  listRecords: listRecords,
+  listSuccessLocks: listSuccessLocks,
+  removeSuccessLock: removeSuccessLock,
+  backfillDoctorPicture: backfillDoctorPicture,
+  getLockCooldownMs: getLockCooldownMs,
+  LOCK_COOLDOWN_MS: LOCK_COOLDOWN_MS
 };

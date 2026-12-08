@@ -308,6 +308,7 @@ function broadcastChannels() {
   broadcast("channels", {
     channels: Array.from(state.channels.values()).map(publicChannel),
     hits: state.hits,
+    lockRecords: order.listSuccessLocks(),
     monitorPaused: Boolean(state.monitorPaused)
   });
   schedulePersist();
@@ -532,6 +533,7 @@ async function pollChannel(channel) {
     logPollMilestone(channel);
     if (!channel.running) return;
     if (!matched.length) channel.orderAnnounced = "";
+    pruneSlotPushGuard(channel);
     if (matched.length && channel.orders && channel.orders.length) {
       const detectedAt = channel.lastAt;
       try {
@@ -539,7 +541,7 @@ async function pollChannel(channel) {
           detectedAt: detectedAt
         });
         if (outcome.rescan) {
-          channel.lastError = "微信登录已过期，请重新扫码";
+          channel.lastError = "登录已过期，请使用手机号密码重新登录";
           broadcast("accounts", order.listAccounts());
         }
         // 锁单成功后不自动结束通道，继续监控；仅非库存失败才停止
@@ -548,9 +550,21 @@ async function pollChannel(channel) {
         const hasSuccess = (outcome.results || []).some(function (item) {
           return item.success;
         });
-        // 同一时段再次锁号成功也要推送；普通有号提醒仍按 openKey 去重
-        if (hasSuccess || (outcome.openKey && outcome.openKey !== channel.orderAnnounced)) {
-          if (outcome.openKey) channel.orderAnnounced = outcome.openKey;
+        const openKey = outcome.openKey || "";
+        let allowPush = false;
+        if (hasSuccess) {
+          // 锁单成功推送；同时打开冷却窗，供后续「仍有号源」单独推送一次
+          allowPush = true;
+          if (openKey) armCooldownStockPush(channel, openKey);
+        } else if (outcome.cooldownOnly && openKey) {
+          // 冷却期内继续有号：不重复下单，有号推送一次（与成功推送分开）
+          allowPush = takeCooldownStockPush(channel, openKey);
+        } else if (openKey && openKey !== channel.orderAnnounced) {
+          allowPush = !hasSlotPushGuard(channel, openKey);
+          if (allowPush) markSlotPushGuard(channel, openKey, false);
+        }
+        if (allowPush) {
+          if (openKey) channel.orderAnnounced = openKey;
           try {
             await pushMonitorOutcome(channel.doctor, matched, detectedAt, outcome);
           } catch (error) {
@@ -783,6 +797,13 @@ function removeChannel(channel) {
     clearInterval(channel.timer);
     channel.timer = null;
   }
+  // 删除监控前把医生头像回填到成功记录，避免「已成功」丢头像
+  try {
+    order.backfillDoctorPicture(
+      channel.doctor && channel.doctor.doctorname,
+      channel.doctor && channel.doctor.pictureurl
+    );
+  } catch (error) {}
   state.channels.delete(channel.id);
   persistChannelsNow();
   broadcastChannels();
@@ -972,6 +993,64 @@ function actionableSlots(channel, opened) {
   });
 }
 
+function pushGuardMs() {
+  return order.getLockCooldownMs();
+}
+
+function pruneSlotPushGuard(channel) {
+  if (!channel || !channel.slotPushGuard) return;
+  const now = Date.now();
+  Object.keys(channel.slotPushGuard).forEach(function (key) {
+    const item = channel.slotPushGuard[key];
+    if (!item || !item.until || item.until <= now) delete channel.slotPushGuard[key];
+  });
+}
+
+function pruneCooldownStockPush(channel) {
+  if (!channel || !channel.cooldownStockPush) return;
+  const now = Date.now();
+  Object.keys(channel.cooldownStockPush).forEach(function (key) {
+    const item = channel.cooldownStockPush[key];
+    if (!item || !item.until || item.until <= now) delete channel.cooldownStockPush[key];
+  });
+}
+
+function hasSlotPushGuard(channel, openKey) {
+  if (!channel || !openKey) return false;
+  pruneSlotPushGuard(channel);
+  const item = channel.slotPushGuard && channel.slotPushGuard[openKey];
+  return Boolean(item && item.pushed && item.until > Date.now());
+}
+
+function markSlotPushGuard(channel, openKey, pushed) {
+  if (!channel || !openKey) return;
+  if (!channel.slotPushGuard) channel.slotPushGuard = {};
+  const prev = channel.slotPushGuard[openKey] || {};
+  channel.slotPushGuard[openKey] = {
+    until: Date.now() + pushGuardMs(),
+    pushed: Boolean(pushed || prev.pushed)
+  };
+}
+
+function armCooldownStockPush(channel, openKey) {
+  if (!channel || !openKey) return;
+  if (!channel.cooldownStockPush) channel.cooldownStockPush = {};
+  channel.cooldownStockPush[openKey] = {
+    until: Date.now() + pushGuardMs(),
+    pushed: false
+  };
+}
+
+function takeCooldownStockPush(channel, openKey) {
+  if (!channel || !openKey) return false;
+  pruneCooldownStockPush(channel);
+  const item = channel.cooldownStockPush && channel.cooldownStockPush[openKey];
+  if (!item || item.until <= Date.now()) return false;
+  if (item.pushed) return false;
+  item.pushed = true;
+  return true;
+}
+
 function slotLine(slot) {
   return [
     [slot.hospitalname, slot.deptname].filter(Boolean).join(" "),
@@ -1071,10 +1150,17 @@ async function pushMonitorOutcome(doctor, opened, detectedAt, outcome) {
       });
     });
     writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】" + lines.slice(2).join("；"), ""]);
+  } else if (outcome && outcome.cooldownOnly) {
+    lines.push("冷却期内跳过下单（有号提醒）");
+    writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】冷却期内有号推送；" + lines.slice(1).join("；"), ""]);
   } else if (outcome) {
     lines.push(outcome.orderAt ? "下单结果：没有返回" : "未发出下单请求");
   }
-  await pushAll((doctor.doctorname || "医生") + (records.length ? " 监控下单" : " 有号"), lines, doctor);
+  await pushAll(
+    (doctor.doctorname || "医生") + (records.length ? " 监控下单" : (outcome && outcome.cooldownOnly ? " 冷却有号" : " 有号")),
+    lines,
+    doctor
+  );
 }
 
 function snapshot() {
@@ -1082,6 +1168,7 @@ function snapshot() {
     pushTokenSet: configuredTokens().length > 0,
     channels: Array.from(state.channels.values()).map(publicChannel),
     hits: state.hits,
+    lockRecords: order.listSuccessLocks(),
     monitorPaused: Boolean(state.monitorPaused)
   };
 }
@@ -1306,13 +1393,130 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, order.listAccounts());
     }
 
-    if (req.method === "POST" && url.pathname === "/api/accounts/scan") {
-      return sendJson(res, 200, await order.startScan());
+    if (req.method === "POST" && url.pathname === "/api/accounts/login") {
+      const body = await readBody(req);
+      const account = await order.loginWithPassword(body.phone || body.userName || body.username, body.password);
+      broadcast("accounts", order.listAccounts());
+      return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
     }
 
-    const scanPoll = url.pathname.match(/^\/api\/accounts\/scan\/([^/]+)$/);
-    if (req.method === "GET" && scanPoll) {
-      return sendJson(res, 200, await order.pollScan(decodeURIComponent(scanPoll[1])));
+    if (req.method === "POST" && url.pathname === "/api/accounts/orders") {
+      const body = await readBody(req);
+      try {
+        const data = await order.listAccountOrders(body.id || body.accountId, {
+          tab: body.tab,
+          currentPageNo: body.currentPageNo,
+          pageSize: body.pageSize,
+          hospitaluid: body.hospitaluid
+        });
+        return sendJson(res, 200, data);
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/orders/cancel") {
+      const body = await readBody(req);
+      try {
+        const result = await order.cancelOrder(body.id || body.accountId, {
+          orderid: body.orderid,
+          cancelreason: body.cancelreason
+        });
+        return sendJson(res, 200, result);
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/orders/delete") {
+      const body = await readBody(req);
+      try {
+        const result = await order.deleteOrder(body.id || body.accountId, {
+          orderid: body.orderid
+        });
+        return sendJson(res, 200, result);
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/lock-records/delete") {
+      const body = await readBody(req);
+      const result = order.removeSuccessLock({
+        id: body.id || body.recordId,
+        orderNo: body.orderNo || body.orderno
+      });
+      broadcastChannels();
+      return sendJson(res, 200, result);
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/accounts/cancel-reasons") {
+      return sendJson(res, 200, { reasons: order.cancelReasons() });
+    }
+
+    if (
+      (req.method === "POST" || req.method === "GET") &&
+      url.pathname === "/api/accounts/areas"
+    ) {
+      const body = req.method === "POST" ? await readBody(req) : {};
+      const accountId = (body && (body.id || body.accountId)) || url.searchParams.get("id") || "";
+      const parentId =
+        (body && (body.parentId || body.parentid)) ||
+        url.searchParams.get("parentId") ||
+        url.searchParams.get("parentid") ||
+        "";
+      try {
+        const data = await order.queryAreas(accountId, parentId);
+        return sendJson(res, 200, data);
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients/add") {
+      const body = await readBody(req);
+      try {
+        const result = await order.addPatient(body.id || body.accountId, body);
+        broadcast("accounts", order.listAccounts());
+        return sendJson(res, 200, Object.assign(result, order.listAccounts()));
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients/remove") {
+      const body = await readBody(req);
+      try {
+        const result = await order.removePatient(
+          body.id || body.accountId,
+          body.userid || body.patientId || body.patientUserId,
+          { deleteCard: body.deleteCard === true }
+        );
+        broadcast("accounts", order.listAccounts());
+        return sendJson(res, 200, Object.assign(result, order.listAccounts()));
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients/remove-card") {
+      const body = await readBody(req);
+      try {
+        const result = await order.removePatientCard(
+          body.id || body.accountId,
+          body.userid || body.patientId || body.patientUserId
+        );
+        return sendJson(res, 200, result);
+      } catch (error) {
+        if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
     }
 
     if (req.method === "POST" && url.pathname === "/api/accounts/online") {
@@ -1450,6 +1654,14 @@ function restoreChannels() {
   });
   state.channelSeq = maxSeq;
   consolidateChannels();
+  state.channels.forEach(function (channel) {
+    try {
+      order.backfillDoctorPicture(
+        channel.doctor && channel.doctor.doctorname,
+        channel.doctor && channel.doctor.pictureurl
+      );
+    } catch (error) {}
+  });
   const newest = new Map();
   state.channels.forEach(function (channel) {
     if (channel.status === "hit") return;

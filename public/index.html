@@ -2,7 +2,7 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, minimum-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>医生号源监控</title>
   <link rel="stylesheet" href="/style.css">
   <script src="/lock-scale.js"></script>
@@ -36,28 +36,29 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.2 7.2a7 7 0 010 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span id="alarm-label">播放</span>
       </button>
-      <button id="account-avatar" class="account-avatar" type="button" aria-label="微信账号">
-        <span class="face-letter">登</span>
-      </button>
-      <button id="scan-hint" class="scan-hint hidden" type="button">请重新扫码</button>
+      <button id="account-entry" class="account-entry" type="button" aria-label="下单账号">添加账号</button>
+      <button id="scan-hint" class="scan-hint hidden" type="button">请重新登录</button>
       <button id="auth-logout" class="auth-logout" type="button">退出授权</button>
     </div>
   </header>
   <div id="account-mask" class="dialog-mask hidden">
     <div class="dialog" role="dialog" aria-labelledby="account-title">
       <div class="panel-head">
-        <h2 id="account-title">微信账号</h2>
+        <h2 id="account-title">下单账号</h2>
         <button id="account-close" class="dialog-close" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
       </div>
-      <div id="account-current" class="account-current"></div>
-      <div id="account-list" class="account-list"></div>
-      <div id="online-results" class="online-results"></div>
-      <div class="account-actions">
-        <button id="online-toggle" type="button">验证在线</button>
-        <button id="login-account" type="button">添加账号</button>
-        <button id="clear-account" class="danger" type="button">清除当前账号</button>
+      <div class="account-panel">
+        <div id="account-current" class="account-current"></div>
+        <div id="account-list" class="account-list"></div>
+        <div id="online-results" class="online-results"></div>
+        <div class="account-toolbar">
+          <button id="online-toggle" class="account-link" type="button">验证在线</button>
+          <button id="view-orders" class="account-link" type="button">查看订单</button>
+          <button id="login-account" class="account-link" type="button">添加账号</button>
+          <button id="clear-account" class="account-link account-clear" type="button">清除当前账号</button>
+        </div>
       </div>
     </div>
   </div>
@@ -83,14 +84,81 @@
   <div id="login-mask" class="dialog-mask hidden">
     <div class="dialog" role="dialog" aria-labelledby="login-title">
       <div class="panel-head">
-        <h2 id="login-title">登录下单账号</h2>
+        <h2 id="login-title">手机号密码登录</h2>
         <button id="login-close" class="dialog-close" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
       </div>
-      <p id="login-message" class="empty">正在获取二维码…</p>
-      <img id="login-qr" class="qr hidden" alt="登录二维码">
-      <button id="login-refresh" class="text-btn hidden" type="button">刷新二维码</button>
+      <form id="login-form" class="login-form" autocomplete="on">
+        <label for="login-phone">手机号</label>
+        <input id="login-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号" required>
+        <label for="login-password">密码</label>
+        <input id="login-password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
+        <button id="login-submit" type="submit">登录</button>
+      </form>
+      <p id="login-message" class="login-message" aria-live="polite"></p>
+    </div>
+  </div>
+  <div id="orders-mask" class="dialog-mask hidden">
+    <div class="dialog dialog-wide" role="dialog" aria-labelledby="orders-title">
+      <div class="panel-head">
+        <h2 id="orders-title">账号订单</h2>
+        <button id="orders-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <p id="orders-account" class="dialog-subject"></p>
+      <div class="orders-tabs" role="tablist">
+        <button type="button" class="active" data-orders-tab="upcoming">未就诊</button>
+        <button type="button" data-orders-tab="history">历史</button>
+      </div>
+      <div id="orders-list" class="orders-list"></div>
+      <div class="orders-actions">
+        <button id="orders-more" class="text-btn hidden" type="button">加载更多</button>
+      </div>
+    </div>
+  </div>
+  <div id="patient-mask" class="dialog-mask hidden">
+    <div class="dialog dialog-wide" role="dialog" aria-labelledby="patient-title">
+      <div class="panel-head">
+        <h2 id="patient-title">添加就诊人</h2>
+        <button id="patient-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <form id="patient-form" class="patient-form" autocomplete="off">
+        <label for="patient-smart">粘贴身份信息</label>
+        <textarea id="patient-smart" rows="2" placeholder="粘贴含姓名、身份证、手机号的文本，自动识别回填"></textarea>
+        <button id="patient-smart-btn" class="text-btn" type="button">识别回填</button>
+        <label for="patient-name">姓名</label>
+        <input id="patient-name" name="username" maxlength="30" placeholder="请输入姓名" required>
+        <label for="patient-relation">关系</label>
+        <select id="patient-relation" name="userelation">
+          <option value="本人">本人</option>
+          <option value="父母">父母</option>
+          <option value="配偶">配偶</option>
+          <option value="子女">子女</option>
+          <option value="其他" selected>其他</option>
+        </select>
+        <label for="patient-idcard">身份证号</label>
+        <input id="patient-idcard" name="idcard" maxlength="18" placeholder="请输入18位身份证号" required>
+        <label for="patient-phone">手机号</label>
+        <input id="patient-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="请输入手机号" required>
+        <label>现居地址</label>
+        <div class="area-grid">
+          <select id="patient-province" required><option value="">省</option></select>
+          <select id="patient-city" required disabled><option value="">市</option></select>
+          <select id="patient-country" required disabled><option value="">区/县</option></select>
+          <select id="patient-town" required disabled><option value="">街道/乡镇</option></select>
+        </div>
+        <div class="patient-address-head">
+          <label for="patient-address">详细地址</label>
+          <button id="patient-address-gen" class="text-btn" type="button">一键生成</button>
+        </div>
+        <input id="patient-address" name="address" maxlength="80" placeholder="门牌号等详细地址" required>
+        <button id="patient-submit" type="submit">保存就诊人</button>
+      </form>
+      <p id="patient-message" class="login-message" aria-live="polite"></p>
     </div>
   </div>
 

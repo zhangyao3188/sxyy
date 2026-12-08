@@ -1,0 +1,335 @@
+{
+  "province": { "areaid": "14", "areaname": "山西省" },
+  "items": [
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105001",
+      "townname": "坞城街道",
+      "community": "云水世纪明珠",
+      "road": "体育南路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105001",
+      "townname": "坞城街道",
+      "community": "千禧学府苑",
+      "road": "体育南路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105001",
+      "townname": "坞城街道",
+      "community": "富力尚悦居",
+      "road": "龙城南路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105004",
+      "townname": "平阳路街道",
+      "community": "柏林风情",
+      "road": "寇庄西路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105007",
+      "townname": "龙城街道",
+      "community": "坤泽十里城",
+      "road": "昌盛街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105007",
+      "townname": "龙城街道",
+      "community": "恒大绿洲西区",
+      "road": "真武路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105008",
+      "townname": "学府街道",
+      "community": "太原万科城",
+      "road": "太榆路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140105",
+      "countryname": "小店区",
+      "townid": "140105003",
+      "townname": "北营街道",
+      "community": "万科翡翠东第",
+      "road": "许坦东街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140106",
+      "countryname": "迎泽区",
+      "townid": "140106004",
+      "townname": "迎泽街道",
+      "community": "湖滨丽景",
+      "road": "青年路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140106",
+      "countryname": "迎泽区",
+      "townid": "140106005",
+      "townname": "桥东街道",
+      "community": "桥东小区",
+      "road": "并州东街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140106",
+      "countryname": "迎泽区",
+      "townid": "140106006",
+      "townname": "老军营街道",
+      "community": "老军营西区",
+      "road": "南内环街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140106",
+      "countryname": "迎泽区",
+      "townid": "140106100",
+      "townname": "郝庄镇",
+      "community": "宝佳万科紫台",
+      "road": "长风东街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140106",
+      "countryname": "迎泽区",
+      "townid": "140106100",
+      "townname": "郝庄镇",
+      "community": "恒大山水城",
+      "road": "长风东街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140107",
+      "countryname": "杏花岭区",
+      "townid": "140107006",
+      "townname": "大东关街道",
+      "community": "绿景未来城",
+      "road": "府东街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140107",
+      "countryname": "杏花岭区",
+      "townid": "140107006",
+      "townname": "大东关街道",
+      "community": "太铁花园",
+      "road": "大东关街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140107",
+      "countryname": "杏花岭区",
+      "townid": "140107008",
+      "townname": "敦化坊街道",
+      "community": "国樾龙城湾",
+      "road": "敦化北路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140107",
+      "countryname": "杏花岭区",
+      "townid": "140107004",
+      "townname": "杏花岭街道",
+      "community": "碧桂园城市花园",
+      "road": "马道坡街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109001",
+      "townname": "千峰街道",
+      "community": "西岸",
+      "road": "千峰南路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109003",
+      "townname": "和平街道",
+      "community": "十二院城",
+      "road": "和平南路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109014",
+      "townname": "长风西街街道",
+      "community": "丽华苑",
+      "road": "长风西大街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109005",
+      "townname": "万柏林街道",
+      "community": "恒大滨河左岸",
+      "road": "文兴路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109005",
+      "townname": "万柏林街道",
+      "community": "中海寰宇天下",
+      "road": "滨河西路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140109",
+      "countryname": "万柏林区",
+      "townid": "140109002",
+      "townname": "下元街道",
+      "community": "漪汾苑",
+      "road": "漪汾街"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140110",
+      "countryname": "晋源区",
+      "townid": "140110101",
+      "townname": "晋祠镇",
+      "community": "晋阳湖壹号",
+      "road": "新晋祠路"
+    },
+    {
+      "cityid": "1401",
+      "cityname": "太原市",
+      "countryid": "140110",
+      "countryname": "晋源区",
+      "townid": "140110001",
+      "townname": "义井街道",
+      "community": "泰瑞城",
+      "road": "光化路"
+    },
+    {
+      "cityid": "1402",
+      "cityname": "大同市",
+      "countryid": "140213",
+      "countryname": "平城区",
+      "townid": "140213009",
+      "townname": "大庆路街道",
+      "community": "御东华府",
+      "road": "大庆路"
+    },
+    {
+      "cityid": "1402",
+      "cityname": "大同市",
+      "countryid": "140213",
+      "countryname": "平城区",
+      "townid": "140213015",
+      "townname": "马军营街道",
+      "community": "文瀛湖畔",
+      "road": "文瀛北路"
+    },
+    {
+      "cityid": "1402",
+      "cityname": "大同市",
+      "countryid": "140214",
+      "countryname": "云冈区",
+      "townid": "140214004",
+      "townname": "新平旺街道",
+      "community": "平旺新村",
+      "road": "平旺路"
+    },
+    {
+      "cityid": "1407",
+      "cityname": "晋中市",
+      "countryid": "140702",
+      "countryname": "榆次区",
+      "townid": "140702003",
+      "townname": "新华街街道",
+      "community": "安宁家园",
+      "road": "安宁街"
+    },
+    {
+      "cityid": "1407",
+      "cityname": "晋中市",
+      "countryid": "140702",
+      "countryname": "榆次区",
+      "townid": "140702001",
+      "townname": "北关街道",
+      "community": "龙湖源著",
+      "road": "汇通北路"
+    },
+    {
+      "cityid": "1408",
+      "cityname": "运城市",
+      "countryid": "140802",
+      "countryname": "盐湖区",
+      "townid": "140802001",
+      "townname": "中城街道",
+      "community": "运城中海国际",
+      "road": "学苑路"
+    },
+    {
+      "cityid": "1410",
+      "cityname": "临汾市",
+      "countryid": "141002",
+      "countryname": "尧都区",
+      "townid": "141002003",
+      "townname": "水塔街道",
+      "community": "华翔城",
+      "road": "滨河西路"
+    },
+    {
+      "cityid": "1404",
+      "cityname": "长治市",
+      "countryid": "140403",
+      "countryname": "潞州区",
+      "townid": "140403006",
+      "townname": "太行东街街道",
+      "community": "长治万达华府",
+      "road": "太行东街"
+    }
+  ]
+}

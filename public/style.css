@@ -166,6 +166,7 @@ button.cell-btn.checked { background: #1d4f91; color: #fff; }
 }
 .monitor-tabs button.active { color: #1d4f91; border-bottom-color: #1d4f91; }
 .status.hit, .success-time { color: #067647; }
+.freeze-time { color: #b54708; font-variant-numeric: tabular-nums; }
 .status.error, .error-text { color: #b42318; }
 .status.stopped { color: #667085; }
 .status.paused { color: #b54708; }
@@ -279,7 +280,22 @@ button.alarm-toggle.playing svg { animation: alarm-pulse 1.2s ease-in-out infini
   0%, 100% { opacity: 1; }
   50% { opacity: 0.35; }
 }
-button.account-avatar,
+button.account-entry {
+  min-width: 96px;
+  padding: 6px 12px;
+  border-radius: 6px;
+  border: 1px solid #d0d5dd;
+  background: #fff;
+  color: #1d4f91;
+  font-weight: 400;
+  line-height: 1.2;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+}
+button.account-entry.expired {
+  border-color: #b42318;
+  color: #b42318;
+}
 button.mini-avatar,
 .face {
   position: relative;
@@ -294,8 +310,6 @@ button.mini-avatar,
   font-weight: 650;
   line-height: 1;
 }
-button.account-avatar { width: 36px; height: 36px; }
-button.account-avatar.expired,
 button.mini-avatar.expired,
 .face.expired { outline: 2px solid #b42318; outline-offset: 2px; }
 button.scan-hint {
@@ -311,10 +325,47 @@ button.mini-avatar { width: 40px; height: 40px; }
 button.mini-avatar.checked { outline: 2px solid #1d4f91; outline-offset: 2px; }
 .face { width: 72px; height: 72px; font-size: 28px; }
 .face-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
-.account-current { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 8px 0 4px; }
-.account-current .name { margin: 0; font-weight: 650; }
-.account-list { display: flex; justify-content: center; flex-wrap: wrap; gap: 10px; min-height: 8px; }
-.online-results { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.account-panel { display: flex; flex-direction: column; align-items: center; gap: 14px; }
+.account-current { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 6px 0 2px; }
+.account-current .name {
+  margin: 0;
+  font-weight: 650;
+  font-size: 22px;
+  letter-spacing: 0.04em;
+  font-variant-numeric: tabular-nums;
+  color: #101828;
+}
+.account-current .meta { margin: 0; color: #667085; font-size: 13px; font-variant-numeric: tabular-nums; }
+.account-list {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-height: 0;
+  padding: 3px;
+  border-radius: 999px;
+  background: #f2f4f7;
+}
+.account-list:empty { display: none; }
+button.account-chip {
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: #667085;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+button.account-chip:hover { color: #344054; background: rgba(255, 255, 255, 0.55); }
+button.account-chip.checked {
+  color: #1d4f91;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(16, 24, 40, 0.08);
+}
+button.account-chip.expired { color: #b42318; }
+button.account-chip.checked.expired { color: #b42318; }
+.online-results { display: flex; flex-direction: column; gap: 6px; width: 100%; }
 .online-results:empty { display: none; }
 .online-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .online-row .who { font-weight: 650; }
@@ -323,8 +374,47 @@ button.mini-avatar.checked { outline: 2px solid #1d4f91; outline-offset: 2px; }
 .online-row .checking { color: #667085; }
 .online-row .failed,
 .online-row .expired { color: #b42318; }
-.account-actions { display: flex; justify-content: center; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
-#online-toggle { flex: 0 0 auto; padding: 5px 10px; }
+.account-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 0;
+  width: 100%;
+  padding-top: 4px;
+  border-top: 1px solid #eaecf0;
+}
+button.account-link {
+  position: relative;
+  flex: 1 1 0;
+  min-width: 0;
+  padding: 10px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: #1d4f91;
+  font-weight: 500;
+  font-size: 12px;
+  box-shadow: none;
+  white-space: nowrap;
+}
+button.account-link:hover { background: transparent; color: #163a6b; text-decoration: underline; text-underline-offset: 3px; }
+button.account-link + .account-link::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 50%;
+  width: 1px;
+  height: 12px;
+  margin-top: -6px;
+  background: #d0d5dd;
+}
+button.account-clear {
+  color: #b42318;
+  font-weight: 400;
+}
+button.account-clear:hover { color: #912018; }
+#account-mask .dialog { width: min(420px, 100%); }
 .dialog-mask {
   position: fixed;
   inset: 0;
@@ -356,12 +446,200 @@ button.dialog-close svg { width: 16px; height: 16px; display: block; }
 .interval-field { display: flex; align-items: center; gap: 8px; }
 .interval-field input { width: 72px; }
 .interval-form > button { align-self: flex-end; }
-.qr { display: block; width: 220px; height: 220px; margin: 8px auto; object-fit: contain; background: #fff; }
-.qr.hidden { display: none; }
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.login-form label {
+  font-size: 13px;
+  color: #475467;
+}
+.login-form input {
+  width: 100%;
+  box-sizing: border-box;
+}
+.login-form > button {
+  margin-top: 6px;
+  align-self: stretch;
+}
+.login-message {
+  margin: 10px 0 0;
+  min-height: 1.2em;
+  color: #b42318;
+  font-size: 13px;
+}
+.login-message:empty { display: none; }
+.dialog-wide { width: min(520px, 100%); }
+.orders-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+.orders-tabs button {
+  flex: 1;
+  background: #f2f4f7;
+  color: #475467;
+  border: 1px solid #e4e7ec;
+}
+.orders-tabs button.active {
+  background: #1d4f91;
+  border-color: #1d4f91;
+  color: #fff;
+}
+.orders-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(55vh, 420px);
+  overflow: auto;
+}
+.order-card {
+  border: 1px solid #e4e7ec;
+  border-radius: 8px;
+  padding: 10px 12px;
+  background: #fafbfc;
+}
+.order-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.order-doctor-avatar {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #e8eef6;
+  border: 1px solid #e4e7ec;
+  flex: 0 0 auto;
+}
+.order-title-wrap {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.order-card .title {
+  margin: 0;
+  font-weight: 650;
+  color: #101828;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+}
+.order-card .title .rank {
+  font-weight: 400;
+  font-size: 12px;
+  color: #667085;
+}
+.order-card .sub {
+  margin: 2px 0 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.order-badge {
+  flex: 0 0 auto;
+  margin-left: auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef4fb;
+  color: #1d4f91;
+  font-size: 12px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.order-badge.done {
+  background: #ecfdf3;
+  color: #067647;
+}
+.order-card .meta {
+  margin: 0;
+  color: #667085;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.order-card .state {
+  margin: 4px 0 0;
+  color: #1d4f91;
+  font-size: 12px;
+  font-weight: 650;
+}
+.order-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 10px;
+  margin-top: 8px;
+}
+.order-card-actions button.danger {
+  padding: 4px 10px;
+}
+.order-card-actions button.order-drop {
+  padding: 0;
+}
+.orders-actions {
+  display: flex;
+  justify-content: center;
+  margin-top: 10px;
+}
+.patient-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.patient-form label {
+  font-size: 13px;
+  color: #475467;
+}
+.patient-form input,
+.patient-form select,
+.patient-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+}
+.patient-form textarea {
+  resize: vertical;
+  min-height: 56px;
+  font: inherit;
+}
+#patient-smart-btn {
+  align-self: flex-start;
+  padding: 4px 10px;
+}
+.patient-form > button[type="submit"] {
+  margin-top: 6px;
+}
+.patient-address-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.patient-address-head label {
+  margin: 0;
+}
+.patient-address-head .text-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.area-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.patient-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
 .order-box { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
 .order-box.hidden { display: none; }
 .patient-head { display: flex; align-items: center; gap: 6px; }
 .patient-head h3 { margin: 0; font-size: 13px; }
+.patient-head .text-btn { padding: 2px 8px; font-size: 12px; }
 button.icon-btn {
   width: 26px;
   height: 26px;
@@ -377,13 +655,18 @@ button.icon-btn svg { width: 14px; height: 14px; }
 button.icon-btn.busy svg { animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .patient-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.patient-item {
+  position: relative;
+  min-width: 112px;
+}
 button.patient-card {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
   gap: 6px;
+  width: 100%;
   min-width: 112px;
-  padding: 10px 12px;
+  padding: 10px 28px 10px 12px;
   border: 1px solid #e5e7eb;
   border-radius: 6px;
   background: #fff;
@@ -391,6 +674,27 @@ button.patient-card {
   text-align: left;
   white-space: normal;
 }
+button.patient-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  z-index: 1;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #98a2b3;
+  display: grid;
+  place-items: center;
+  box-shadow: none;
+}
+button.patient-del:hover {
+  background: #fef3f2;
+  color: #b42318;
+}
+button.patient-del svg { width: 12px; height: 12px; display: block; }
 button.patient-card .who { font-weight: 650; }
 button.patient-card .tag {
   font-size: 12px;
@@ -400,12 +704,12 @@ button.patient-card .tag {
   border-radius: 99px;
   padding: 0 6px;
 }
-button.patient-card.checked {
+.patient-item.checked button.patient-card {
   border-color: #1d4f91;
   background: #f4f7fb;
   box-shadow: inset 0 0 0 1px #1d4f91;
 }
-button.patient-card.checked .tag { color: #1d4f91; background: #e4edf8; }
+.patient-item.checked button.patient-card .tag { color: #1d4f91; background: #e4edf8; }
 .checks { display: flex; flex-wrap: wrap; gap: 6px; }
 .checks label {
   display: flex;
@@ -593,10 +897,11 @@ button.order-drop {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 6px;
   }
+  .patient-item { min-width: 0; }
   button.patient-card {
     min-width: 0;
     width: 100%;
-    padding: 8px 6px;
+    padding: 8px 24px 8px 6px;
     gap: 4px;
   }
 }
