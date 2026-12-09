@@ -45,8 +45,10 @@ function flattenWorks(decoded) {
 
 function sameSlot(work, target) {
   if (normDate(work.workdate) !== normDate(target.workdate)) return false;
-  if (target.hospitaluid && work.hospitaluid && String(work.hospitaluid) !== String(target.hospitaluid)) return false;
-  if (target.deptuid && work.deptuid && String(work.deptuid) !== String(target.deptuid)) return false;
+  if (!target.supplemented) {
+    if (target.hospitaluid && work.hospitaluid && String(work.hospitaluid) !== String(target.hospitaluid)) return false;
+    if (target.deptuid && work.deptuid && String(work.deptuid) !== String(target.deptuid)) return false;
+  }
   if (target.periodcode != null && target.periodcode !== "" && work.periodcode != null && work.periodcode !== "") {
     return String(work.periodcode) === String(target.periodcode);
   }
@@ -123,7 +125,64 @@ function weekdayLabel(text) {
   return ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][date.getDay()] || "";
 }
 
-function buildBoards(decoded) {
+function buildSupplementedBoard(fallback) {
+  const anchor = localToday();
+  const days = [];
+  for (let i = 0; i < 15; i += 1) {
+    const full = addDays(anchor, i);
+    days.push({
+      wdate: full,
+      workdate: full.slice(5),
+      weekinfo: weekdayLabel(full),
+      today: i === 0 ? "1" : i === 1 ? "2" : ""
+    });
+  }
+  const periods = [
+    { periodcode: 1, periodname: "上午" },
+    { periodcode: 3, periodname: "下午" }
+  ];
+  const columns = days.map(function (day) {
+    return {
+      workdate: day.wdate,
+      weekinfo: day.weekinfo,
+      label: day.today === "1" ? "今天" : day.today === "2" ? "明天" : day.workdate
+    };
+  });
+  const rows = periods.map(function (period) {
+    return days.map(function (day) {
+      return {
+        empty: true,
+        supplemented: true,
+        workdate: day.wdate,
+        weekinfo: day.weekinfo,
+        periodcode: period.periodcode,
+        periodname: period.periodname,
+        availablecount: null,
+        endtreat: 0,
+        hospitaluid: fallback.hospitaluid || "",
+        hospitalname: fallback.hospitalname || "",
+        deptuid: fallback.deptuid || "",
+        deptname: fallback.deptname || "",
+        doctoruid: fallback.doctoruid || "",
+        workuid: "",
+        accesstype: "",
+        orderparam: ""
+      };
+    });
+  });
+  return [{
+    hospitaluid: fallback.hospitaluid || "",
+    hospitalname: fallback.hospitalname || "",
+    deptuid: fallback.deptuid || "",
+    deptname: fallback.deptname || "",
+    supplemented: true,
+    columns: columns,
+    periods: periods,
+    rows: rows
+  }];
+}
+
+function buildBoards(decoded, doctorFallback) {
   const dayMap = new Map();
   let fallback = null;
   asHospitals(decoded).forEach(function (hosp) {
@@ -161,7 +220,17 @@ function buildBoards(decoded) {
     });
   });
   const days = Array.from(dayMap.values());
-  if (!days.length || !fallback) return [];
+  if (!days.length) {
+    const supFallback = fallback || (doctorFallback ? {
+      hospitaluid: doctorFallback.hospitaluid || "",
+      hospitalname: doctorFallback.hospitalname || "",
+      deptuid: doctorFallback.deptuid || "",
+      deptname: doctorFallback.deptname || "",
+      doctoruid: doctorFallback.id || doctorFallback.doctoruid || ""
+    } : null);
+    return supFallback ? buildSupplementedBoard(supFallback) : [];
+  }
+  if (!fallback) return [];
   const anchor = (days.find(function (day) {
     return String(day.today) === "1";
   }) && normDate(days.find(function (day) {

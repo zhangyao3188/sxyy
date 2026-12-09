@@ -16,6 +16,60 @@ const ORDER_LOG_DIR = path.join(__dirname, "order-logs");
 const ERROR_LOG_DIR = path.join(__dirname, "error-logs");
 const DATA_DIR = path.join(__dirname, "data");
 const CHANNEL_FILE = path.join(DATA_DIR, "channels.json");
+const FAVORITES_FILE = path.join(DATA_DIR, "favorite-doctors.json");
+
+function favDoctorKey(doctor) {
+  if (!doctor || typeof doctor !== "object") return "";
+  return String(doctor.unique_code || doctor.id || "");
+}
+
+function loadFavorites() {
+  try {
+    if (!fs.existsSync(FAVORITES_FILE)) return [];
+    const parsed = JSON.parse(fs.readFileSync(FAVORITES_FILE, "utf8"));
+    return Array.isArray(parsed) ? parsed : (Array.isArray(parsed && parsed.items) ? parsed.items : []);
+  } catch (error) {
+    return [];
+  }
+}
+
+function saveFavorites(items) {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  fs.writeFileSync(FAVORITES_FILE, JSON.stringify({ items: items || [] }, null, 2), "utf8");
+}
+
+function toggleFavoriteDoctor(doctor) {
+  const key = favDoctorKey(doctor);
+  if (!key) throw new Error("医生信息不完整");
+  const list = loadFavorites();
+  const idx = list.findIndex(function (item) {
+    return favDoctorKey(item) === key;
+  });
+  let favorited = false;
+  if (idx >= 0) {
+    list.splice(idx, 1);
+    favorited = false;
+  } else {
+    const clean = {
+      id: doctor.id || "",
+      unique_code: doctor.unique_code || "",
+      doctorname: doctor.doctorname || "",
+      doctorrank: doctor.doctorrank || "",
+      hospitalname: doctor.hospitalname || "",
+      hospitaluid: doctor.hospitaluid || "",
+      deptname: doctor.deptname || "",
+      deptuid: doctor.deptuid || "",
+      pictureurl: doctor.pictureurl || "",
+      skill: doctor.skill || "",
+      places: Array.isArray(doctor.places) ? doctor.places.slice() : [],
+      favoritedAt: new Date().toISOString()
+    };
+    list.unshift(clean);
+    favorited = true;
+  }
+  saveFavorites(list);
+  return { favorited: favorited, items: list };
+}
 
 const state = {
   pushToken: "",
@@ -545,8 +599,16 @@ async function pollChannel(channel) {
           channel.lastError = "登录已过期，请使用手机号密码重新登录";
           broadcast("accounts", order.listAccounts());
         }
-        // 锁单成功后不自动结束通道，继续监控；仅非库存失败才停止
-        if (outcome.stop && outcome.blocked) stopForBlock(channel);
+        // 同步剩余待监控时段：锁单成功的时段已从对应就诊人移除；若本医生所有时段均已锁完则结束当次监控
+        if (channel.orders && channel.orders.length) {
+          const remainingSlots = slotsFromOrders(channel.orders);
+          if (remainingSlots.length) channel.slots = remainingSlots;
+        }
+        if (outcome.stop && outcome.blocked) {
+          stopForBlock(channel);
+        } else if (outcome.stop && outcome.allLocked) {
+          finishHit(channel, matched);
+        }
         persistChannelsNow();
         const hasSuccess = (outcome.results || []).some(function (item) {
           return item.success;
@@ -698,7 +760,7 @@ function slotsFromOrders(orders) {
   const seen = new Set();
   const list = [];
   (orders || []).forEach(function (item) {
-    if (item.blocked) return;
+    if (item.blocked || item.locked) return;
     (item.points || []).forEach(function (point) {
       const key = slots.slotKey(point);
       if (seen.has(key)) return;
@@ -981,9 +1043,9 @@ function sendJson(res, status, data) {
 function actionableSlots(channel, opened) {
   const orders = channel.orders || [];
   if (!orders.length) return opened;
-  // 已锁号也继续匹配时段，订单过期未支付时仍可续抢
+  // 仅匹配尚未锁定、未阻断且仍有剩余监控时段的就诊人
   const waiting = orders.filter(function (item) {
-    return !item.blocked;
+    return !item.blocked && !item.locked && (item.points || []).length > 0;
   });
   return opened.filter(function (work) {
     return waiting.some(function (item) {
@@ -1301,7 +1363,17 @@ const server = http.createServer(async function (req, res) {
         "app/doctorwork/queryDoctorWork",
         { unique_code: doctor.unique_code, hosponline: 0 }
       );
-      return sendJson(res, 200, { doctor: doctor, boards: slots.buildBoards(workRaw) });
+      return sendJson(res, 200, { doctor: doctor, boards: slots.buildBoards(workRaw, doctor) });
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/favorites") {
+      return sendJson(res, 200, { items: loadFavorites() });
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/favorites/toggle") {
+      const body = await readBody(req);
+      const result = toggleFavoriteDoctor(body && body.doctor ? body.doctor : body);
+      return sendJson(res, 200, result);
     }
 
     if (req.method === "POST" && url.pathname === "/api/monitors/pause") {
@@ -1363,9 +1435,23 @@ const server = http.createServer(async function (req, res) {
           balanceError = (error && error.message) || "余额查询失败";
         }
       }
-      return sendJson(res, 200, Object.assign({ ok: true }, info, {
+      let testResult = null;
+      if (info.configured) {
+        testResult = await proxy.testProxyConnection();
+      }
+      const latestInfo = proxy.publicConfig();
+      return sendJson(res, 200, Object.assign({ ok: true }, latestInfo, {
         balance: balance,
-        balanceError: balanceError
+        balanceError: balanceError,
+        testResult: testResult
+      }));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/proxy/test") {
+      const testResult = await proxy.testProxyConnection();
+      const latestInfo = proxy.publicConfig();
+      return sendJson(res, 200, Object.assign({ ok: Boolean(testResult && testResult.ok) }, latestInfo, {
+        testResult: testResult
       }));
     }
 
@@ -1486,8 +1572,10 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
     }
 
-    if ((req.method === "POST" || req.method === "GET") && url.pathname === "/api/accounts/unpaid-orders") {
-      const data = await order.listAllUnpaidOrders();
+    if ((req.method === "POST" || req.method === "GET") && (url.pathname === "/api/accounts/unpaid-orders" || url.pathname === "/api/accounts/all-orders")) {
+      const body = req.method === "POST" ? await readBody(req) : {};
+      const tab = (body && body.tab) || url.searchParams.get("tab") || "upcoming";
+      const data = await order.listAllUnpaidOrders({ tab: tab });
       broadcast("accounts", order.listAccounts());
       return sendJson(res, 200, data);
     }
@@ -1806,4 +1894,11 @@ proxy.syncBoostFromConfig();
 
 server.listen(PORT, "0.0.0.0", function () {
   console.log("号源监控已启动 http://0.0.0.0:" + PORT);
+  if (proxy.publicConfig().configured) {
+    proxy.ensureWhitelisted().then(function (wl) {
+      console.log("[代理白名单] 公网IP " + (wl.ip || "-") + "：" + (wl.statusText || "正常"));
+    }).catch(function (error) {
+      console.warn("[代理白名单] 自动校验失败：" + ((error && error.message) || "未知错误"));
+    });
+  }
 });

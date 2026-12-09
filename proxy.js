@@ -10,6 +10,24 @@ const GET_IPS_URLS = [
   "http://v2.api.juliangip.com/company/dynamic/getips",
   "http://v2.api.juliangip.com/dynamic/getips"
 ];
+const GET_WHITE_IP_URLS = [
+  "http://v2.api.juliangip.com/company/dynamic/getwhiteip",
+  "http://v2.api.juliangip.com/dynamic/getwhiteip"
+];
+const SET_WHITE_IP_URLS = [
+  "http://v2.api.juliangip.com/company/dynamic/setwhiteip",
+  "http://v2.api.juliangip.com/dynamic/setwhiteip"
+];
+const DEL_WHITE_IP_URLS = [
+  "http://v2.api.juliangip.com/company/dynamic/delwhiteip"
+];
+const PUBLIC_IP_URLS = [
+  "https://4.ipw.cn",
+  "https://ip.3322.net",
+  "http://ip.cip.cc",
+  "https://myip.ipip.net/ip",
+  "https://api.ipify.org?format=json"
+];
 const BALANCE_URL = "http://v2.api.juliangip.com/dynamic/balance";
 const WARM_URL = "https://uhapi.sxyygh.com/";
 const PROXY_TTL_MS = 60 * 1000;
@@ -18,6 +36,8 @@ const POOL_TICK_MS = 2000;
 const POOL_SPARE = 1;
 const WARM_TIMEOUT_MS = 2000;
 const WARM_FILL_ROUNDS = 4;
+
+let lastTestResult = null;
 
 const boostState = {
   enabled: false,
@@ -103,7 +123,8 @@ function publicConfig() {
     boost: publicBoost(),
     tradeNo: cfg.tradeNo,
     apiKeySet: Boolean(cfg.apiKey),
-    apiKeyMasked: maskApiKey(cfg.apiKey)
+    apiKeyMasked: maskApiKey(cfg.apiKey),
+    lastTest: lastTestResult
   };
 }
 
@@ -606,6 +627,199 @@ async function allocate(count) {
   };
 }
 
+function extractIpv4(text) {
+  const matched = String(text || "").match(/\b((?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/);
+  return matched ? matched[0] : "";
+}
+
+async function getPublicIp() {
+  const tasks = PUBLIC_IP_URLS.map(async function (endpoint) {
+    const response = await fetch(endpoint, {
+      method: "GET",
+      signal: AbortSignal.timeout(4000)
+    });
+    if (!response.ok) throw new Error("HTTP " + response.status);
+    const text = await response.text();
+    const ip = extractIpv4(text);
+    if (!ip) throw new Error("未解析到IPv4");
+    return ip;
+  });
+  try {
+    return await Promise.any(tasks);
+  } catch (error) {
+    throw new Error("获取本机公网IP失败");
+  }
+}
+
+async function callJuliangJson(urls, params, apiKey) {
+  const signed = Object.assign({}, params);
+  signed.sign = signParams(signed, apiKey);
+  const query = Object.keys(signed).map(function (key) {
+    return encodeURIComponent(key) + "=" + encodeURIComponent(signed[key]);
+  }).join("&");
+  let lastError = null;
+  for (let i = 0; i < urls.length; i += 1) {
+    try {
+      const response = await fetch(urls[i] + "?" + query, {
+        method: "GET",
+        signal: AbortSignal.timeout(10000)
+      });
+      const text = String(await response.text() || "").trim();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch (error) {
+        throw new Error(text.slice(0, 160) || "响应解析失败");
+      }
+      if (!response.ok || !json || Number(json.code) !== 200) {
+        const msg = (json && json.msg) || text.slice(0, 160) || ("HTTP " + response.status);
+        const err = new Error(msg);
+        if (msg.indexOf("专属") >= 0 || msg.indexOf("企业版") >= 0 || Number(json && json.code) === 404) {
+          lastError = err;
+          continue;
+        }
+        throw err;
+      }
+      return json.data || {};
+    } catch (error) {
+      lastError = error;
+      const msg = String((error && error.message) || "");
+      if (msg.indexOf("专属") >= 0 || msg.indexOf("企业版") >= 0) continue;
+      if (i === urls.length - 1) throw error;
+    }
+  }
+  throw lastError || new Error("巨量IP接口调用失败");
+}
+
+async function fetchWhitelist() {
+  const cfg = getConfig();
+  if (!cfg.tradeNo || !cfg.apiKey) throw new Error("未配置巨量IP");
+  const data = await callJuliangJson(GET_WHITE_IP_URLS, { trade_no: cfg.tradeNo }, cfg.apiKey);
+  const list = Array.isArray(data.current_white_ip)
+    ? data.current_white_ip.map(function (ip) { return String(ip || "").trim(); }).filter(Boolean)
+    : [];
+  return {
+    total: Number(data.white_ip_count) || 0,
+    surplus: Number(data.surplus_white_ip_quantity) || 0,
+    list: list
+  };
+}
+
+async function ensureWhitelisted() {
+  const cfg = getConfig();
+  if (!cfg.tradeNo || !cfg.apiKey) throw new Error("未配置巨量IP");
+  const publicIp = await getPublicIp();
+  const wl = await fetchWhitelist();
+  if (wl.list.indexOf(publicIp) >= 0) {
+    return {
+      ok: true,
+      ip: publicIp,
+      alreadyIn: true,
+      added: false,
+      whitelist: wl.list,
+      statusText: "已在白名单"
+    };
+  }
+  let replacedIp = "";
+  if (wl.surplus <= 0 && wl.list.length > 0) {
+    replacedIp = wl.list[0];
+    await callJuliangJson(DEL_WHITE_IP_URLS, {
+      trade_no: cfg.tradeNo,
+      del_ip: replacedIp
+    }, cfg.apiKey);
+    await new Promise(function (resolve) { setTimeout(resolve, 1100); });
+  }
+  const updated = await callJuliangJson(SET_WHITE_IP_URLS, {
+    trade_no: cfg.tradeNo,
+    ips: publicIp
+  }, cfg.apiKey);
+  const newList = Array.isArray(updated.current_white_ip)
+    ? updated.current_white_ip.map(function (ip) { return String(ip || "").trim(); }).filter(Boolean)
+    : wl.list.concat([publicIp]);
+  return {
+    ok: true,
+    ip: publicIp,
+    alreadyIn: false,
+    added: true,
+    replacedIp: replacedIp,
+    whitelist: newList,
+    statusText: replacedIp ? ("已自动加入白名单（先删旧IP " + replacedIp + "）") : "已自动加入白名单"
+  };
+}
+
+async function testProxyConnection() {
+  const startedAt = Date.now();
+  const result = {
+    ok: false,
+    testedAt: new Date().toISOString(),
+    publicIp: "",
+    whitelistAdded: false,
+    whitelistStatus: "",
+    proxyIp: "",
+    httpStatus: 0,
+    latencyMs: 0,
+    message: ""
+  };
+  const cfg = getConfig();
+  if (!cfg.tradeNo || !cfg.apiKey) {
+    result.message = "未配置业务编号或 API Key";
+    lastTestResult = result;
+    return result;
+  }
+  try {
+    const wl = await ensureWhitelisted();
+    result.publicIp = wl.ip || "";
+    result.whitelistAdded = Boolean(wl.added);
+    result.whitelistStatus = wl.statusText || "白名单校验通过";
+    if (wl.added) {
+      // 给巨量IP白名单同步留一点缓冲时间
+      await new Promise(function (resolve) { setTimeout(resolve, 1000); });
+    }
+  } catch (error) {
+    result.whitelistStatus = "白名单处理失败：" + ((error && error.message) || "未知错误");
+    // 不直接中断，继续尝试提取代理，让用户看到完整定位信息
+  }
+  let proxyItem = null;
+  try {
+    const list = await getIps(1);
+    proxyItem = list && list[0];
+    if (!proxyItem) throw new Error("未提取到可用代理IP");
+    result.proxyIp = proxyItem.display;
+  } catch (error) {
+    result.message = "提取代理IP失败：" + ((error && error.message) || "未知错误");
+    result.latencyMs = Date.now() - startedAt;
+    lastTestResult = result;
+    return result;
+  }
+  const agent = new ProxyAgent(String(proxyItem.url));
+  const reqStart = Date.now();
+  try {
+    const response = await fetch(WARM_URL, {
+      method: "GET",
+      dispatcher: agent,
+      signal: AbortSignal.timeout(5000)
+    });
+    result.httpStatus = response ? response.status : 0;
+    result.latencyMs = Date.now() - reqStart;
+    if (response) {
+      result.ok = true;
+      result.message = "代理连通正常（" + proxyItem.display + "，耗时 " + result.latencyMs + "ms）";
+    } else {
+      result.message = "代理无响应（" + proxyItem.display + "）";
+    }
+  } catch (error) {
+    result.latencyMs = Date.now() - reqStart;
+    const reason = error && error.name === "TimeoutError" ? "连接超时(5s)" : ((error && error.message) || "连接失败");
+    result.message = "代理连通失败（" + proxyItem.display + "）：" + reason;
+  } finally {
+    try {
+      if (typeof agent.close === "function") agent.close();
+    } catch (error) {}
+  }
+  lastTestResult = result;
+  return result;
+}
+
 function createDispatcher(proxyUrl) {
   if (!proxyUrl) return null;
   return new ProxyAgent(String(proxyUrl));
@@ -618,6 +832,10 @@ module.exports = {
   fetchBalance: fetchBalance,
   maskApiKey: maskApiKey,
   getIps: getIps,
+  getPublicIp: getPublicIp,
+  fetchWhitelist: fetchWhitelist,
+  ensureWhitelisted: ensureWhitelisted,
+  testProxyConnection: testProxyConnection,
   allocate: allocate,
   createDispatcher: createDispatcher,
   parseProxyItem: parseProxyItem,

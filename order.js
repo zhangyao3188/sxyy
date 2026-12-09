@@ -520,7 +520,9 @@ async function loginWithPassword(userName, password) {
   return publicAccount(account);
 }
 
-async function listAllUnpaidOrders() {
+async function listAllUnpaidOrders(options) {
+  const opts = options || {};
+  const tab = String(opts.tab || "upcoming") === "history" ? "history" : "upcoming";
   const accounts = (accountStore().accounts || []).slice();
   const items = [];
   const errors = [];
@@ -528,12 +530,12 @@ async function listAllUnpaidOrders() {
     const phone = account.phone || account.nickname || String(account.id);
     try {
       const data = await listAccountOrders(account.id, {
-        tab: "upcoming",
+        tab: tab,
         currentPageNo: 1,
         pageSize: 50
       });
       (data.items || []).forEach(function (item) {
-        if (!item || !item.canCancel) return;
+        if (!item) return;
         items.push(Object.assign({}, item, {
           accountId: String(account.id),
           accountPhone: phone,
@@ -549,9 +551,12 @@ async function listAllUnpaidOrders() {
     }
   }));
   items.sort(function (a, b) {
+    const dateCmp = String(b.visitdate || "").localeCompare(String(a.visitdate || ""));
+    if (dateCmp !== 0) return dateCmp;
     return String(b.orderno || b.orderid || "").localeCompare(String(a.orderno || a.orderid || ""));
   });
   return {
+    tab: tab,
     totalAccounts: accounts.length,
     checkedCount: accounts.length - errors.length,
     items: items,
@@ -957,7 +962,8 @@ function cleanPoint(point) {
     deptuid: point.deptuid || "",
     deptname: point.deptname || "",
     accesstype: point.accesstype,
-    orderparam: point.orderparam || ""
+    orderparam: point.orderparam || "",
+    supplemented: Boolean(point.supplemented)
   };
 }
 
@@ -1040,22 +1046,33 @@ function mergeTargets(lists) {
   const merged = [];
   lists.forEach(function (list) {
     (list || []).forEach(function (order) {
-      const found = merged.find(function (item) {
-        return String(item.accountId) === String(order.accountId) && String(item.patientId) === String(order.patientId);
-      });
-      if (!found) {
+      if (order.locked) {
         merged.push(Object.assign({}, order, { points: (order.points || []).slice() }));
         return;
       }
-      // 已锁单成功的订单不再合并新请求，避免同一就诊人重复预约该医生时被误判为已完成
-      if (found.locked) {
-        merged.push(Object.assign({}, order, { points: (order.points || []).slice() }));
+      const found = merged.find(function (item) {
+        return !item.locked &&
+          String(item.accountId) === String(order.accountId) &&
+          String(item.patientId) === String(order.patientId);
+      });
+      if (!found) {
+        const fresh = Object.assign({}, order, { points: (order.points || []).slice() });
+        // 手动重新添加时段时清除对应冷却，允许立即参与监控
+        if (fresh.lockCooldown && typeof fresh.lockCooldown === "object") {
+          (fresh.points || []).forEach(function (point) {
+            delete fresh.lockCooldown[slotCooldownKey(point)];
+          });
+        }
+        merged.push(fresh);
         return;
       }
       found.blocked = false;
       found.blockReason = "";
       const seen = new Set(found.points.map(pointKey));
       (order.points || []).forEach(function (point) {
+        if (found.lockCooldown && typeof found.lockCooldown === "object") {
+          delete found.lockCooldown[slotCooldownKey(point)];
+        }
         if (seen.has(pointKey(point))) return;
         seen.add(pointKey(point));
         found.points.push(point);
@@ -1074,8 +1091,10 @@ function dayText(value) {
 
 function samePeriod(point, work) {
   if (dayText(point.workdate) !== dayText(work.workdate)) return false;
-  if (point.hospitaluid && work.hospitaluid && String(point.hospitaluid) !== String(work.hospitaluid)) return false;
-  if (point.deptuid && work.deptuid && String(point.deptuid) !== String(work.deptuid)) return false;
+  if (!point.supplemented && !work.supplemented) {
+    if (point.hospitaluid && work.hospitaluid && String(point.hospitaluid) !== String(work.hospitaluid)) return false;
+    if (point.deptuid && work.deptuid && String(point.deptuid) !== String(work.deptuid)) return false;
+  }
   if (point.periodcode != null && point.periodcode !== "" && work.periodcode != null && work.periodcode !== "") {
     return String(point.periodcode) === String(work.periodcode);
   }
@@ -1140,27 +1159,18 @@ function isDeptQuotaError(message) {
   return /一天内.*本科室一次|只可以预约本科室一次|一日内.*本科室|本科室一次/.test(String(message || ""));
 }
 
-const LOCK_COOLDOWN_MS = 3 * 60 * 1000;
+const LOCK_COOLDOWN_MS = 0;
 
 function getLockCooldownMs() {
-  return LOCK_COOLDOWN_MS;
+  return 0;
 }
 
-function lockCooldownRemaining(person, work) {
-  if (!person || !person.lockedAt) return 0;
-  const lockedAt = Date.parse(person.lockedAt);
-  if (!lockedAt || Number.isNaN(lockedAt)) return 0;
-  const left = LOCK_COOLDOWN_MS - (Date.now() - lockedAt);
-  if (left <= 0) return 0;
-  const slot = person.lockedSlot || {};
-  if (!work) return left;
-  if (dayText(slot.workdate) !== dayText(work.workdate)) return 0;
-  if (String(slot.periodname || "") !== String(work.periodname || "")) return 0;
-  return left;
+function lockCooldownRemaining() {
+  return 0;
 }
 
-function inLockCooldown(person, work) {
-  return lockCooldownRemaining(person, work) > 0;
+function inLockCooldown() {
+  return false;
 }
 
 function rememberLockSuccess(person) {
@@ -1177,21 +1187,23 @@ function isCaptchaSignal(message, data) {
 
 function lockStop(orders) {
   const list = orders || [];
-  if (!list.length) return { stop: false, blocked: false };
-  // 已锁号仍继续监控（订单可能过期未支付）；只在「未锁号目标全部被非库存阻断」时停止
-  const unlocked = list.filter(function (item) {
-    return !item.locked && !item.orderNo && !item.lockedAt;
+  if (!list.length) return { stop: false, blocked: false, allLocked: false };
+  const active = list.filter(function (item) {
+    return !item.locked && (item.points || []).length > 0;
   });
-  if (!unlocked.length) return { stop: false, blocked: false };
-  const pending = unlocked.some(function (item) {
+  if (!active.length) {
+    return { stop: true, blocked: false, allLocked: true };
+  }
+  const pending = active.some(function (item) {
     return !item.blocked;
   });
-  if (pending) return { stop: false, blocked: false };
+  if (pending) return { stop: false, blocked: false, allLocked: false };
   return {
     stop: true,
-    blocked: unlocked.some(function (item) {
+    blocked: active.some(function (item) {
       return item.blocked;
-    })
+    }),
+    allLocked: false
   };
 }
 
@@ -1306,7 +1318,12 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         requestedAt: requestedAt,
         proxyIp: usedProxyIp
       });
-      person.locked = true;
+      // 锁单成功后，移除该就诊人本次锁单对应的时段；若仍有其他时段则继续监控，全部锁完才标记 locked=true
+      const remainingPoints = (person.points || []).filter(function (p) {
+        return !samePeriod(p, point);
+      });
+      person.points = remainingPoints;
+      person.locked = remainingPoints.length === 0;
       person.orderNo = String(orderNo);
       person.lockedAt = new Date().toISOString();
       person.proxyIp = usedProxyIp;
@@ -1319,6 +1336,13 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         starttime: point.starttime || ""
       };
       person.hold = false;
+      if (flow) {
+        flow.push(orderFlowLine(
+          "已从当次监控移除已锁时段：" + (person.patientName || "") + " " +
+          [point.workdate, point.periodname].filter(Boolean).join(" ") +
+          (remainingPoints.length ? "（剩余 " + remainingPoints.length + " 个时段继续监控）" : "（该就诊人本医生时段已全部锁完）")
+        ));
+      }
       return attempts;
     } catch (error) {
       if (error && error.name === "AbortError") throw error;
@@ -1358,26 +1382,29 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         // 一天内本科室限约：可能是未支付占用名额，不阻断、不停监控，继续轮询
         person.blocked = false;
         person.blockReason = "";
-        if (rememberLockSuccess(person)) person.locked = true;
+        if (!(person.points && person.points.length)) person.locked = true;
         if (flow) flow.push(orderFlowLine("检测到本科室当日限约，继续监控轮询（可能未支付占用）：" + message));
         return attempts;
       }
       if (!captcha && isDuplicateOrderError(message)) {
-        // 已有未支付/重复预约：视为仍持有成功单，保留已成功展示并继续监控
-        person.locked = true;
+        // 已有未支付/重复预约：移除当前冲突时段，剩余时段继续监控
+        const leftPoints = (person.points || []).filter(function (p) {
+          return !samePeriod(p, point);
+        });
+        person.points = leftPoints;
+        person.locked = leftPoints.length === 0;
         person.blocked = false;
         person.blockReason = "";
         if (!person.lockedAt) person.lockedAt = new Date().toISOString();
-        if (flow) flow.push(orderFlowLine("检测到已有订单/未支付，保留锁号成功状态并继续监控：" + message));
+        if (flow) flow.push(orderFlowLine("检测到已有订单/未支付，移除该时段" + (leftPoints.length ? "，剩余时段继续监控" : "，该就诊人本医生时段已完成") + "：" + message));
         return attempts;
       }
       if (!captcha && !isStockError(message)) {
-        // 已经锁号成功后的续抢失败：绝不阻断，避免「已成功」被冲掉并停止监控
-        if (rememberLockSuccess(person)) {
+        if (rememberLockSuccess(person) && !(person.points && person.points.length)) {
           person.locked = true;
           person.blocked = false;
           person.blockReason = "";
-          if (flow) flow.push(orderFlowLine("已锁号成功，续抢失败不阻断并继续监控：" + message));
+          if (flow) flow.push(orderFlowLine("已锁号成功且无剩余时段：" + message));
           return attempts;
         }
         person.locked = false;
@@ -1388,8 +1415,8 @@ async function lockPerson(channel, person, point, signal, flow, options) {
       }
     }
   }
-  // 库存类失败：保留此前锁号展示，下一轮有号继续抢
-  if (rememberLockSuccess(person)) person.locked = true;
+  // 库存类失败：下一轮有号继续抢
+  if (!(person.points && person.points.length)) person.locked = true;
   person.blocked = false;
   person.blockReason = "";
   return attempts;
@@ -1540,6 +1567,10 @@ async function lockOpened(channel, opened, helpers) {
   const skipNotes = [];
   let cooldownOnly = false;
   orders.forEach(function (person) {
+    if (person.locked || !(person.points && person.points.length)) {
+      skipNotes.push((person.patientName || "") + "已锁单完成");
+      return;
+    }
     if (person.blocked) {
       skipNotes.push((person.patientName || "") + "已阻断");
       return;
@@ -1770,13 +1801,14 @@ async function lockOpened(channel, opened, helpers) {
       "结束下单流程：" +
       (orderAt ? "已触发下单" : "未发出下单请求") +
       "；结果 " + results.length + " 笔(成功 " + successCount + ")" +
-      (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；监控目标已结束") : "；继续监控（含已锁号续抢）")
+      (done.stop ? (done.blocked ? "；因非库存失败停止监控" : "；本医生监控目标已全部锁单完成") : "；剩余就诊人/时段继续监控")
     ));
     writeOrderFlow(flow);
     return {
       handled: true,
       stop: done.stop,
       blocked: done.blocked,
+      allLocked: Boolean(done.allLocked),
       openKey: openKey,
       orderAt: orderAt,
       cooldownOnly: false,
@@ -1804,7 +1836,7 @@ function lockedMoment(order) {
 function publicOrder(order) {
   const account = findAccount(order.accountId);
   const slot = order.lockedSlot || {};
-  const locked = Boolean(order.locked || order.orderNo || order.lockedAt || order.lockedSlot);
+  const locked = Boolean(order.locked);
   const lockedAt = lockedMoment(order);
   const cooldownLeftMs = locked
     ? lockCooldownRemaining(Object.assign({}, order, { lockedAt: lockedAt || order.lockedAt }), null)

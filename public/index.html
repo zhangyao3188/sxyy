@@ -58,7 +58,7 @@
         <div class="account-toolbar">
           <button id="online-toggle" class="account-link" type="button">验证在线</button>
           <button id="view-orders" class="account-link" type="button">查看订单</button>
-          <button id="view-unpaid-orders" class="account-link" type="button">待付款订单</button>
+          <button id="view-unpaid-orders" class="account-link" type="button">所有订单</button>
           <button id="view-patients" class="account-link" type="button">就诊人信息</button>
           <button id="login-account" class="account-link" type="button">添加账号</button>
           <button id="clear-account" class="account-link account-clear" type="button">清除当前账号</button>
@@ -108,10 +108,12 @@
         <input id="proxy-api-key" name="apiKey" type="text" autocomplete="off" placeholder="留空则保留原 Key">
         <div class="proxy-actions">
           <button id="proxy-refresh" class="text-btn" type="button">刷新余量</button>
+          <button id="proxy-test" class="text-btn" type="button">测试代理</button>
           <button id="proxy-submit" type="submit">保存</button>
         </div>
       </form>
       <p id="proxy-message" class="login-message" aria-live="polite"></p>
+      <div id="proxy-test-result" class="proxy-test-result hidden" aria-live="polite"></div>
     </div>
   </div>
   <div id="interval-mask" class="dialog-mask hidden">
@@ -182,11 +184,15 @@
           <button id="unpaid-back" class="dialog-back" type="button" aria-label="返回账号" title="返回账号">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
           </button>
-          <h2 id="unpaid-title">全部账号待付款订单</h2>
+          <h2 id="unpaid-title">所有订单</h2>
         </div>
         <button id="unpaid-close" class="dialog-close" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
+      </div>
+      <div class="orders-tabs" role="tablist">
+        <button type="button" class="active" data-all-orders-tab="upcoming">未就诊</button>
+        <button type="button" data-all-orders-tab="history">历史</button>
       </div>
       <div class="unpaid-toolbar">
         <p id="unpaid-summary" class="unpaid-summary"></p>
@@ -252,7 +258,10 @@
 
   <main class="layout">
     <section class="panel panel-doctor">
-      <div class="panel-head"><h2>医生</h2></div>
+      <div class="doctor-tabs" role="tablist">
+        <button class="active" type="button" data-doctor-tab="search">搜索医生</button>
+        <button type="button" data-doctor-tab="favorites">收藏医生</button>
+      </div>
       <form id="search-form" class="search-form">
         <input id="keyword" name="keyword" placeholder="姓名" autocomplete="off">
         <button type="submit">查询</button>

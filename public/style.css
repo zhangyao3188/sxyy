@@ -121,7 +121,90 @@ h1 { white-space: nowrap; }
 .search-form { margin-bottom: 8px; }
 .search-form input { flex: 1; min-width: 0; }
 
-button.doctor-card { white-space: normal; min-width: 0; max-width: 100%; overflow: hidden; }
+.doctor-card,
+button.doctor-card { white-space: normal; min-width: 0; max-width: 100%; overflow: hidden; position: relative; padding-right: 34px; cursor: pointer; flex-shrink: 0; }
+.doctor-tabs {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #eaecf0;
+  padding-bottom: 6px;
+  flex-shrink: 0;
+}
+.doctor-tabs button {
+  flex: 1 1 0;
+  padding: 5px 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #475467;
+  font-weight: 500;
+}
+.doctor-tabs button:hover { background: #f2f4f7; color: #101828; }
+.doctor-tabs button.active {
+  background: #eff4ff;
+  border-color: #c7d7fe;
+  color: #1d4f91;
+  font-weight: 650;
+}
+button.fav-btn {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #98a2b3;
+  display: grid;
+  place-items: center;
+}
+button.fav-btn:hover { background: #f2f4f7; color: #f59e0b; }
+button.fav-btn.active { color: #f59e0b; }
+button.fav-btn svg { width: 15px; height: 15px; display: block; }
+.schedule .who { position: relative; padding-right: 34px; }
+.board-head-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.board-head-row h3 { margin: 0; }
+.board-tag-sup {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #fffaeb;
+  border: 1px solid #fedf89;
+  color: #b54708;
+  font-size: 11px;
+  font-weight: 600;
+}
+.board-sup-tip {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #b54708;
+  background: #fffaeb;
+  border: 1px dashed #fec84b;
+  border-radius: 6px;
+  padding: 6px 8px;
+}
+button.cell-btn.supplemented {
+  border-style: dashed;
+  border-color: #f7b267;
+  background: #fffcf5;
+  color: #93370d;
+}
+button.cell-btn.supplemented.checked {
+  border-style: solid;
+  border-color: #1d4f91;
+  background: #1d4f91;
+  color: #fff;
+}
 .doctor-card, .channel {
   display: flex;
   gap: 8px;
@@ -891,6 +974,29 @@ button.dialog-icon-btn.spinning svg { animation: icon-spin 0.8s linear infinite;
   gap: 8px;
   margin-top: 4px;
 }
+.proxy-test-result {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1.55;
+  border: 1px solid #d0d5dd;
+  background: #f8fafc;
+  color: #344054;
+}
+.proxy-test-result.hidden { display: none; }
+.proxy-test-result.ok {
+  background: #ecfdf3;
+  border-color: #abefc6;
+  color: #067647;
+}
+.proxy-test-result.fail {
+  background: #fef3f2;
+  border-color: #fecdca;
+  color: #b42318;
+}
+.proxy-test-result .line { margin: 0; word-break: break-all; }
+.proxy-test-result .line.title { font-weight: 650; }
 .proxy-enable-row {
   display: flex;
   align-items: center;
@@ -1242,16 +1348,18 @@ button.order-drop {
     -webkit-overflow-scrolling: touch;
   }
   .search-form, .interval { flex-wrap: wrap; }
-  body[data-step="2"] .panel-schedule { overflow: hidden; }
-  body[data-step="2"] .panel-schedule .schedule {
-    flex: 1 1 auto;
-    max-height: 48%;
-    overflow: auto;
+  body[data-step="2"] .panel-schedule {
+    overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+    padding-bottom: 88px;
+  }
+  body[data-step="2"] .panel-schedule .schedule {
+    flex: 0 0 auto;
+    max-height: none;
+    overflow: visible;
     gap: 6px;
   }
   .order-box { margin: 10px 0 12px; gap: 6px; }
-  body[data-step="2"] .panel-schedule { padding-bottom: 88px; }
   body[data-step="2"] .order-box {
     max-height: none;
     overflow: visible;
