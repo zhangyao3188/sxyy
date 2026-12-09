@@ -520,6 +520,45 @@ async function loginWithPassword(userName, password) {
   return publicAccount(account);
 }
 
+async function listAllUnpaidOrders() {
+  const accounts = (accountStore().accounts || []).slice();
+  const items = [];
+  const errors = [];
+  await Promise.all(accounts.map(async function (account) {
+    const phone = account.phone || account.nickname || String(account.id);
+    try {
+      const data = await listAccountOrders(account.id, {
+        tab: "upcoming",
+        currentPageNo: 1,
+        pageSize: 50
+      });
+      (data.items || []).forEach(function (item) {
+        if (!item || !item.canCancel) return;
+        items.push(Object.assign({}, item, {
+          accountId: String(account.id),
+          accountPhone: phone,
+          accountName: account.nickname || phone
+        }));
+      });
+    } catch (error) {
+      errors.push({
+        accountId: String(account.id),
+        accountPhone: phone,
+        message: (error && error.message) || "查询失败"
+      });
+    }
+  }));
+  items.sort(function (a, b) {
+    return String(b.orderno || b.orderid || "").localeCompare(String(a.orderno || a.orderid || ""));
+  });
+  return {
+    totalAccounts: accounts.length,
+    checkedCount: accounts.length - errors.length,
+    items: items,
+    errors: errors
+  };
+}
+
 async function listAccountOrders(accountId, options) {
   const opts = options || {};
   const pageNo = Math.max(1, Number(opts.currentPageNo) || 1);
@@ -2272,6 +2311,7 @@ module.exports = {
   fetchAvatar: fetchAvatar,
   loginWithPassword: loginWithPassword,
   listAccountOrders: listAccountOrders,
+  listAllUnpaidOrders: listAllUnpaidOrders,
   cancelOrder: cancelOrder,
   deleteOrder: deleteOrder,
   cancelReasons: cancelReasons,

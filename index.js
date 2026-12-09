@@ -1486,6 +1486,12 @@ const server = http.createServer(async function (req, res) {
       return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
     }
 
+    if ((req.method === "POST" || req.method === "GET") && url.pathname === "/api/accounts/unpaid-orders") {
+      const data = await order.listAllUnpaidOrders();
+      broadcast("accounts", order.listAccounts());
+      return sendJson(res, 200, data);
+    }
+
     if (req.method === "POST" && url.pathname === "/api/accounts/orders") {
       const body = await readBody(req);
       try {

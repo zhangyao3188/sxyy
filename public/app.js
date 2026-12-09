@@ -23,6 +23,7 @@ const ui = {
   clearAccount: document.querySelector("#clear-account"),
   loginAccount: document.querySelector("#login-account"),
   viewOrders: document.querySelector("#view-orders"),
+  viewUnpaidOrders: document.querySelector("#view-unpaid-orders"),
   viewPatients: document.querySelector("#view-patients"),
   patientsMask: document.querySelector("#patients-mask"),
   patientsClose: document.querySelector("#patients-close"),
@@ -52,9 +53,17 @@ const ui = {
   loginClose: document.querySelector("#login-close"),
   ordersMask: document.querySelector("#orders-mask"),
   ordersClose: document.querySelector("#orders-close"),
+  ordersBack: document.querySelector("#orders-back"),
   ordersAccount: document.querySelector("#orders-account"),
   ordersList: document.querySelector("#orders-list"),
   ordersMore: document.querySelector("#orders-more"),
+  unpaidMask: document.querySelector("#unpaid-mask"),
+  unpaidBack: document.querySelector("#unpaid-back"),
+  unpaidClose: document.querySelector("#unpaid-close"),
+  unpaidSummary: document.querySelector("#unpaid-summary"),
+  unpaidRefresh: document.querySelector("#unpaid-refresh"),
+  unpaidList: document.querySelector("#unpaid-list"),
+  unpaidErrors: document.querySelector("#unpaid-errors"),
   patientMask: document.querySelector("#patient-mask"),
   patientClose: document.querySelector("#patient-close"),
   patientForm: document.querySelector("#patient-form"),
@@ -1036,26 +1045,36 @@ function orderAccountPhone(order) {
   return order.accountPhone || order.accountName || "";
 }
 
-function paintAccountButton(account) {
+function paintAccountButton() {
   if (!ui.accountEntry) return;
-  ui.accountEntry.classList.remove("expired");
+  const list = Array.isArray(page.accounts) ? page.accounts : [];
+  const count = list.length;
+  const expiredCount = list.filter(function (item) {
+    return Boolean(item && item.scanExpired);
+  }).length;
+  ui.accountEntry.classList.remove("expired", "empty");
   ui.scanHint.classList.add("hidden");
-  if (!account) {
-    ui.accountEntry.textContent = "添加账号";
-    ui.accountEntry.setAttribute("aria-label", "添加下单账号");
+  ui.accountEntry.textContent = String(count);
+  if (!count) {
+    ui.accountEntry.classList.add("empty");
+    ui.accountEntry.title = "暂无登录账号，点击添加";
+    ui.accountEntry.setAttribute("aria-label", "暂无登录账号，点击添加");
     return;
   }
-  const phone = fullPhone(account);
-  ui.accountEntry.textContent = phone || account.nickname || "下单账号";
-  ui.accountEntry.setAttribute("aria-label", account.scanExpired ? "登录已过期，请重新登录" : (phone || account.nickname || "下单账号"));
-  ui.accountEntry.classList.toggle("expired", Boolean(account.scanExpired));
-  ui.scanHint.classList.toggle("hidden", !account.scanExpired);
+  const label = expiredCount
+    ? "已登录 " + count + " 个账号（" + expiredCount + " 个已过期）"
+    : "已登录 " + count + " 个账号，点击管理";
+  ui.accountEntry.title = label;
+  ui.accountEntry.setAttribute("aria-label", label);
+  ui.accountEntry.classList.toggle("expired", expiredCount > 0);
+  ui.scanHint.classList.toggle("hidden", expiredCount === 0);
 }
 
 function renderAccountDialog(current) {
   ui.accountCurrent.replaceChildren();
   ui.accountList.replaceChildren();
   if (ui.viewOrders) ui.viewOrders.disabled = !current;
+  if (ui.viewUnpaidOrders) ui.viewUnpaidOrders.disabled = !page.accounts.length;
   if (ui.viewPatients) ui.viewPatients.disabled = !current;
   if (!current) return;
   const phoneText = fullPhone(current);
@@ -1076,7 +1095,7 @@ function renderAccountDialog(current) {
       const nextId = String(account.id);
       page.activeAccountId = nextId;
       page.pickedPatients = new Set();
-      renderAccountSwitch();
+        renderAccountSwitch();
       api("/api/accounts/active", { id: nextId }).then(function (data) {
         page.accounts = data.accounts || page.accounts;
         if (data.activeId) page.activeAccountId = data.activeId;
@@ -1158,12 +1177,12 @@ ui.onlineToggle.addEventListener("click", function () {
 
 if (ui.accountEntry) {
   ui.accountEntry.addEventListener("click", function () {
-    if (!activeAccount()) {
-      openLogin();
-      return;
-    }
-    ui.accountMask.classList.remove("hidden");
-  });
+  if (!activeAccount()) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.remove("hidden");
+});
 }
 
 ui.scanHint.addEventListener("click", function () {
@@ -1327,8 +1346,8 @@ function renderOrderBox() {
     suggest.replaceChildren();
     if (!q) {
       hideSuggest();
-      return;
-    }
+    return;
+  }
     const matched = pool.filter(function (item) {
       return String(item.username || "").toLowerCase().indexOf(q) >= 0;
     }).slice(0, 30);
@@ -2125,6 +2144,162 @@ if (ui.viewOrders) {
   ui.viewOrders.addEventListener("click", openOrders);
 }
 
+async function cancelUnpaidOrder(item) {
+  if (!item || !item.orderid || !item.accountId || page.cancelBusy) return;
+  if (!window.confirm("确定取消「" + (item.doctorname || "该医生") + "」（账号 " + (item.accountPhone || "") + "）的待支付订单吗？")) return;
+  page.cancelBusy = String(item.orderid);
+  try {
+    await api("/api/accounts/orders/cancel", {
+      id: item.accountId,
+      orderid: item.orderid,
+      cancelreason: "已寻求其他就医方式"
+    });
+    await loadAllUnpaidOrders();
+  } catch (error) {
+    alert(error.message || "取消失败");
+  } finally {
+    page.cancelBusy = "";
+  }
+}
+
+function renderUnpaidOrders(data) {
+  const items = (data && data.items) || [];
+  const errors = (data && data.errors) || [];
+  if (ui.unpaidSummary) {
+    const totalAccounts = Number(data && data.totalAccounts) || page.accounts.length;
+    ui.unpaidSummary.textContent = "共扫描 " + totalAccounts + " 个账号，待付款订单 " + items.length + " 笔";
+  }
+  if (ui.unpaidErrors) {
+    if (errors.length) {
+      ui.unpaidErrors.textContent = "部分账号查询失败：" + errors.map(function (e) {
+        return (e.accountPhone || e.accountId) + "（" + (e.message || "失败") + "）";
+      }).join("；");
+      ui.unpaidErrors.classList.remove("hidden");
+    } else {
+      ui.unpaidErrors.textContent = "";
+      ui.unpaidErrors.classList.add("hidden");
+    }
+  }
+  if (!ui.unpaidList) return;
+  ui.unpaidList.replaceChildren();
+  if (!items.length) {
+    ui.unpaidList.append(el("p", "empty", "全部账号当前暂无待付款订单"));
+    return;
+  }
+  items.forEach(function (item) {
+    const card = el("div", "order-card");
+    const head = el("div", "head");
+    const avatar = el("img", "order-doctor-avatar");
+    avatar.alt = item.doctorname || "医生";
+    avatar.src = item.pictureurl || "https://weixin.sxyygh.com/images/doctor_logo.png";
+    avatar.addEventListener("error", function () {
+      if (avatar.dataset.fallback === "1") return;
+      avatar.dataset.fallback = "1";
+      avatar.src = "https://weixin.sxyygh.com/images/doctor_logo.png";
+    });
+    const titleWrap = el("div", "order-title-wrap");
+    const titleLine = el("p", "title");
+    titleLine.append(document.createTextNode(item.doctorname || "医生"));
+    if (item.workrank) titleLine.append(el("span", "rank", item.workrank));
+    titleWrap.append(titleLine);
+    titleWrap.append(el(
+      "p",
+      "sub",
+      [
+        item.accountPhone ? "账号：" + item.accountPhone : "",
+        item.patientName || "",
+        item.orderid ? "预约号：" + item.orderid : ""
+      ].filter(Boolean).join(" · ")
+    ));
+    head.append(avatar, titleWrap);
+    const badge = el("span", "order-badge");
+    badge.textContent = orderStateText(item) || "待支付";
+    head.append(badge);
+    card.append(head);
+    const visitBits = [item.visitdate, item.weekinfo, item.periodname, item.starttime].filter(Boolean);
+    if (item.regid) visitBits.push("第" + item.regid + "号");
+    const lines = [
+      [item.hospitalname, item.deptname].filter(Boolean).join(" · "),
+      visitBits.join(" "),
+      item.admitaddress ? "地点：" + item.admitaddress : "",
+      item.fee ? "费用：" + item.fee + "元" : "",
+      item.orderno ? "单号：" + item.orderno : ""
+    ].filter(Boolean);
+    lines.forEach(function (line) {
+      card.append(el("p", "meta", line));
+    });
+    if (item.orderid) {
+      const actions = el("div", "order-card-actions");
+      const cancelBtn = el("button", "danger");
+      cancelBtn.type = "button";
+      cancelBtn.textContent = page.cancelBusy === String(item.orderid) ? "取消中…" : "取消订单";
+      cancelBtn.disabled = Boolean(page.cancelBusy);
+      cancelBtn.addEventListener("click", function () {
+        cancelUnpaidOrder(item);
+      });
+      actions.append(cancelBtn);
+      card.append(actions);
+    }
+    ui.unpaidList.append(card);
+  });
+}
+
+async function loadAllUnpaidOrders() {
+  if (page.unpaidLoading) return;
+  page.unpaidLoading = true;
+  if (ui.unpaidRefresh) {
+    ui.unpaidRefresh.disabled = true;
+    ui.unpaidRefresh.classList.add("spinning");
+  }
+  if (ui.unpaidSummary) ui.unpaidSummary.textContent = "正在查询全部账号待付款订单…";
+  if (ui.unpaidErrors) ui.unpaidErrors.classList.add("hidden");
+  if (ui.unpaidList) ui.unpaidList.replaceChildren(el("p", "empty", "加载中…"));
+  try {
+    const data = await api("/api/accounts/unpaid-orders", {});
+    renderUnpaidOrders(data);
+  } catch (error) {
+    if (ui.unpaidSummary) ui.unpaidSummary.textContent = "查询失败";
+    if (ui.unpaidList) ui.unpaidList.replaceChildren(el("p", "empty", error.message || "加载失败"));
+  } finally {
+    page.unpaidLoading = false;
+    if (ui.unpaidRefresh) {
+      ui.unpaidRefresh.disabled = false;
+      ui.unpaidRefresh.classList.remove("spinning");
+    }
+  }
+}
+
+function openUnpaidOrders() {
+  if (!page.accounts.length) {
+    openLogin();
+    return;
+  }
+  ui.accountMask.classList.add("hidden");
+  if (ui.unpaidMask) ui.unpaidMask.classList.remove("hidden");
+  loadAllUnpaidOrders();
+}
+
+if (ui.viewUnpaidOrders) {
+  ui.viewUnpaidOrders.addEventListener("click", openUnpaidOrders);
+}
+
+if (ui.unpaidRefresh) {
+  ui.unpaidRefresh.addEventListener("click", loadAllUnpaidOrders);
+}
+
+if (ui.unpaidClose) {
+  ui.unpaidClose.addEventListener("click", function () {
+    if (ui.unpaidMask) ui.unpaidMask.classList.add("hidden");
+  });
+}
+
+if (ui.unpaidBack) {
+  ui.unpaidBack.addEventListener("click", function () {
+    if (ui.unpaidMask) ui.unpaidMask.classList.add("hidden");
+    if (ui.accountMask) ui.accountMask.classList.remove("hidden");
+  });
+}
+
 if (ui.viewPatients) {
   ui.viewPatients.addEventListener("click", openAccountPatients);
 }
@@ -2226,6 +2401,13 @@ if (ui.loginForm) {
 if (ui.ordersClose) {
   ui.ordersClose.addEventListener("click", function () {
     ui.ordersMask.classList.add("hidden");
+  });
+}
+
+if (ui.ordersBack) {
+  ui.ordersBack.addEventListener("click", function () {
+    if (ui.ordersMask) ui.ordersMask.classList.add("hidden");
+    if (ui.accountMask) ui.accountMask.classList.remove("hidden");
   });
 }
 

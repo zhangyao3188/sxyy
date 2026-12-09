@@ -1,4 +1,38 @@
-* { box-sizing: border-box; touch-action: pan-x pan-y; }
+* {
+  box-sizing: border-box;
+  touch-action: pan-x pan-y;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 transparent;
+  }
+}
+
+*::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 999px;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: #94a3b8;
+}
 
 html, body { height: 100%; }
 
@@ -301,18 +335,34 @@ button.alarm-toggle.playing svg { animation: alarm-pulse 1.2s ease-in-out infini
   50% { opacity: 0.35; }
 }
 button.account-entry {
-  min-width: 96px;
-  padding: 6px 12px;
-  border-radius: 6px;
-  border: 1px solid #d0d5dd;
-  background: #fff;
+  width: 34px;
+  height: 34px;
+  min-width: 34px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid #c6d4e8;
+  background: #e8eef6;
   color: #1d4f91;
-  font-weight: 400;
-  line-height: 1.2;
+  display: inline-grid;
+  place-items: center;
+  font-size: 14px;
+  font-weight: 700;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.02em;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+button.account-entry:hover {
+  background: #dce6f5;
+  border-color: #1d4f91;
+}
+button.account-entry.empty {
+  background: #fff;
+  border-color: #d0d5dd;
+  color: #667085;
 }
 button.account-entry.expired {
+  background: #fef3f2;
   border-color: #b42318;
   color: #b42318;
 }
@@ -385,7 +435,15 @@ button.account-chip.checked {
 }
 button.account-chip.expired { color: #b42318; }
 button.account-chip.checked.expired { color: #b42318; }
-.online-results { display: flex; flex-direction: column; gap: 6px; width: 100%; }
+.online-results {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
 .online-results:empty { display: none; }
 .online-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .online-row .who { font-weight: 650; }
@@ -396,13 +454,17 @@ button.account-chip.checked.expired { color: #b42318; }
 .online-row .expired { color: #b42318; }
 .account-toolbar {
   display: flex;
-  justify-content: space-between;
+  justify-content: center;
   align-items: center;
   flex-wrap: nowrap;
   gap: 0;
   width: 100%;
   padding-top: 4px;
   border-top: 1px solid #eaecf0;
+}
+.account-toolbar button.account-link {
+  flex: 0 0 auto;
+  padding: 10px 8px;
 }
 button.account-link {
   position: relative;
@@ -431,10 +493,29 @@ button.account-link + .account-link::before {
 }
 button.account-clear {
   color: #b42318;
-  font-weight: 400;
+  font-weight: 500;
 }
 button.account-clear:hover { color: #912018; }
-#account-mask .dialog { width: min(420px, 100%); }
+#account-mask .dialog { width: min(480px, 100%); }
+.unpaid-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+.unpaid-summary {
+  margin: 0;
+  font-size: 13px;
+  color: #475467;
+}
+.unpaid-errors {
+  margin-top: 8px;
+  font-size: 12px;
+  color: #b42318;
+  line-height: 1.5;
+}
+.unpaid-errors.hidden { display: none; }
 .dialog-mask {
   position: fixed;
   inset: 0;
@@ -448,7 +529,15 @@ button.account-clear:hover { color: #912018; }
 .dialog-mask.hidden { display: none; }
 .dialog { width: min(360px, 100%); max-height: calc(100vh - 24px); overflow: auto; background: #fff; border-radius: 10px; padding: 16px; }
 .dialog .panel-head { margin-bottom: 14px; }
-button.dialog-close {
+.dialog-title-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+button.dialog-back,
+button.dialog-close,
+button.dialog-icon-btn {
   width: 28px;
   height: 28px;
   padding: 0;
@@ -459,8 +548,18 @@ button.dialog-close {
   display: grid;
   place-items: center;
 }
-button.dialog-close:hover { background: #f2f4f7; color: #222; }
-button.dialog-close svg { width: 16px; height: 16px; display: block; }
+button.dialog-back { margin-left: -4px; }
+button.dialog-back:hover,
+button.dialog-close:hover,
+button.dialog-icon-btn:hover { background: #f2f4f7; color: #222; }
+button.dialog-back svg,
+button.dialog-close svg,
+button.dialog-icon-btn svg { width: 16px; height: 16px; display: block; }
+button.dialog-icon-btn.spinning svg { animation: icon-spin 0.8s linear infinite; }
+@keyframes icon-spin {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
 .dialog-subject { margin: 0 0 12px; font-weight: 650; }
 .interval-form { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
 .interval-field { display: flex; align-items: center; gap: 8px; }

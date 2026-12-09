@@ -38,7 +38,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.2 7.2a7 7 0 010 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span id="alarm-label">播放</span>
       </button>
-      <button id="account-entry" class="account-entry" type="button" aria-label="下单账号">添加账号</button>
+      <button id="account-entry" class="account-entry empty" type="button" aria-label="下单账号" title="下单账号">0</button>
       <button id="scan-hint" class="scan-hint hidden" type="button">请重新登录</button>
       <button id="auth-logout" class="auth-logout" type="button">退出授权</button>
     </div>
@@ -58,6 +58,7 @@
         <div class="account-toolbar">
           <button id="online-toggle" class="account-link" type="button">验证在线</button>
           <button id="view-orders" class="account-link" type="button">查看订单</button>
+          <button id="view-unpaid-orders" class="account-link" type="button">待付款订单</button>
           <button id="view-patients" class="account-link" type="button">就诊人信息</button>
           <button id="login-account" class="account-link" type="button">添加账号</button>
           <button id="clear-account" class="account-link account-clear" type="button">清除当前账号</button>
@@ -68,14 +69,18 @@
   <div id="patients-mask" class="dialog-mask hidden">
     <div class="dialog dialog-wide" role="dialog" aria-labelledby="patients-title">
       <div class="panel-head">
-        <h2 id="patients-title">就诊人信息</h2>
+        <div class="dialog-title-group">
+          <button id="patients-back" class="dialog-back" type="button" aria-label="返回账号" title="返回账号">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <h2 id="patients-title">就诊人信息</h2>
+        </div>
         <button id="patients-close" class="dialog-close" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
       </div>
       <p id="patients-account" class="dialog-subject"></p>
       <div class="patients-toolbar">
-        <button id="patients-back" class="text-btn" type="button">返回账号</button>
         <button id="patients-add" class="text-btn" type="button">添加就诊人</button>
         <button id="patients-refresh" class="text-btn" type="button">刷新</button>
       </div>
@@ -149,7 +154,12 @@
   <div id="orders-mask" class="dialog-mask hidden">
     <div class="dialog dialog-wide" role="dialog" aria-labelledby="orders-title">
       <div class="panel-head">
-        <h2 id="orders-title">账号订单</h2>
+        <div class="dialog-title-group">
+          <button id="orders-back" class="dialog-back" type="button" aria-label="返回账号" title="返回账号">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <h2 id="orders-title">账号订单</h2>
+        </div>
         <button id="orders-close" class="dialog-close" type="button" aria-label="关闭">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
         </button>
@@ -163,6 +173,29 @@
       <div class="orders-actions">
         <button id="orders-more" class="text-btn hidden" type="button">加载更多</button>
       </div>
+    </div>
+  </div>
+  <div id="unpaid-mask" class="dialog-mask hidden">
+    <div class="dialog dialog-wide" role="dialog" aria-labelledby="unpaid-title">
+      <div class="panel-head">
+        <div class="dialog-title-group">
+          <button id="unpaid-back" class="dialog-back" type="button" aria-label="返回账号" title="返回账号">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 6l-6 6 6 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <h2 id="unpaid-title">全部账号待付款订单</h2>
+        </div>
+        <button id="unpaid-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <div class="unpaid-toolbar">
+        <p id="unpaid-summary" class="unpaid-summary"></p>
+        <button id="unpaid-refresh" class="dialog-icon-btn" type="button" aria-label="刷新" title="刷新">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66L20 8.5M20 4v4.5h-4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+      </div>
+      <div id="unpaid-list" class="orders-list"></div>
+      <div id="unpaid-errors" class="unpaid-errors hidden"></div>
     </div>
   </div>
   <div id="patient-mask" class="dialog-mask hidden">
