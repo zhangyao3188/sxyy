@@ -599,17 +599,22 @@ async function pollChannel(channel) {
           channel.lastError = "登录已过期，请使用手机号密码重新登录";
           broadcast("accounts", order.listAccounts());
         }
-        // 同步剩余待监控时段：锁单成功的时段已从对应就诊人移除；若本医生所有时段均已锁完则结束当次监控
+        // 同步剩余待监控就诊人与时段：锁单成功的时段已从对应就诊人移除，无剩余时段的就诊人直接移出监控列表；若本医生所有时段均已锁完则删除该监控通道
         if (channel.orders && channel.orders.length) {
-          const remainingSlots = slotsFromOrders(channel.orders);
-          if (remainingSlots.length) channel.slots = remainingSlots;
+          const activeOrders = channel.orders.filter(function (item) {
+            return item && !item.locked && Array.isArray(item.points) && item.points.length > 0;
+          });
+          channel.orders = activeOrders;
+          const remainingSlots = slotsFromOrders(activeOrders);
+          channel.slots = remainingSlots;
         }
         if (outcome.stop && outcome.blocked) {
           stopForBlock(channel);
-        } else if (outcome.stop && outcome.allLocked) {
+        } else if ((outcome.stop && outcome.allLocked) || !(channel.orders && channel.orders.length)) {
           finishHit(channel, matched);
         }
         persistChannelsNow();
+        broadcastChannels();
         const hasSuccess = (outcome.results || []).some(function (item) {
           return item.success;
         });
@@ -709,6 +714,13 @@ function finishHit(channel, opened) {
       present: true
     };
   });
+  try {
+    order.backfillDoctorPicture(
+      channel.doctor && channel.doctor.doctorname,
+      channel.doctor && channel.doctor.pictureurl
+    );
+  } catch (error) {}
+  state.channels.delete(channel.id);
 }
 
 function setChannelInterval(channel, intervalMs) {
