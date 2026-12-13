@@ -1202,6 +1202,26 @@ button.patient-card .tag {
 .order-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
 .order-main { min-width: 0; }
 .order-person span { display: block; line-height: 1.45; }
+.order-person span.account-copy-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.order-person span.account-copy-text { display: inline; }
+button.copy-phone {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  color: #1d4f91;
+  padding: 0;
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+button.copy-phone:active { color: #163e73; }
 button.order-drop {
   background: transparent;
   border: 0;

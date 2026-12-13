@@ -184,6 +184,70 @@ function el(tag, className, text) {
   return node;
 }
 
+function copyText(text) {
+  const value = String(text == null ? "" : text);
+  if (!value) return Promise.resolve(false);
+
+  function fallbackCopy() {
+    let copied = false;
+    function onCopy(event) {
+      const data = event.clipboardData || window.clipboardData;
+      if (!data || typeof data.setData !== "function") return;
+      data.setData("text/plain", value);
+      try { data.setData("text", value); } catch (error) {}
+      event.preventDefault();
+      copied = true;
+    }
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.setAttribute("aria-hidden", "true");
+    area.contentEditable = "true";
+    area.style.cssText = "position:fixed;top:0;left:0;width:1px;height:1px;padding:0;border:0;outline:none;opacity:0;font-size:16px;";
+    document.body.appendChild(area);
+    const selection = window.getSelection();
+    const previous = selection && selection.rangeCount ? selection.getRangeAt(0) : null;
+    document.addEventListener("copy", onCopy, true);
+    area.focus();
+    area.select();
+    try {
+      area.setSelectionRange(0, value.length);
+    } catch (error) {}
+    if (selection) {
+      const range = document.createRange();
+      range.selectNodeContents(area);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      try {
+        area.setSelectionRange(0, value.length);
+      } catch (error) {}
+    }
+    let commanded = false;
+    try {
+      commanded = document.execCommand("copy");
+    } catch (error) {
+      commanded = false;
+    }
+    document.removeEventListener("copy", onCopy, true);
+    area.remove();
+    if (selection) {
+      selection.removeAllRanges();
+      if (previous) selection.addRange(previous);
+    }
+    return copied || commanded;
+  }
+
+  // 点击手势内先走同步复制，兼容手机 HTTP 页面和旧版浏览器
+  if (fallbackCopy()) return Promise.resolve(true);
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+    return navigator.clipboard.writeText(value).then(function () {
+      return true;
+    }).catch(function () {
+      return false;
+    });
+  }
+  return Promise.resolve(false);
+}
+
 function showToast(message, type) {
   let container = document.querySelector(".toast-container");
   if (!container) {
@@ -1012,7 +1076,31 @@ function fillSuccess(card, channel, order) {
   const when = clockLabel(order.lockedAt);
   if (when) main.append(el("span", "success-time", "成功时间：" + when));
   const accountText = orderAccountPhone(order);
-  if (accountText) main.append(el("span", "", "账号：" + accountText));
+  if (accountText) {
+    const accountLine = el("span", "account-copy-line");
+    accountLine.append(el("span", "account-copy-text", "账号：" + accountText));
+    const copyBtn = el("button", "copy-phone", "复制");
+    copyBtn.type = "button";
+    copyBtn.title = "复制账号手机号";
+    copyBtn.setAttribute("aria-label", "复制账号手机号 " + accountText);
+    copyBtn.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      copyText(accountText).then(function (ok) {
+        if (ok) {
+          copyBtn.textContent = "已复制";
+          showToast("已复制账号 " + accountText, "success");
+          setTimeout(function () {
+            if (copyBtn.isConnected) copyBtn.textContent = "复制";
+          }, 1500);
+        } else {
+          showToast("复制失败，请长按号码手动复制", "error");
+        }
+      });
+    });
+    accountLine.append(copyBtn);
+    main.append(accountLine);
+  }
   main.append(el("span", "", "就诊人：" + (order.patientName || "")));
   if (order.orderNo) main.append(el("span", "success-time", "订单号：" + order.orderNo));
   main.append(el("span", "", "请求方式：" + requestModeText(order.proxyIp)));
