@@ -1151,6 +1151,10 @@ function isStockError(message) {
   return /约满|挂满|已满|无号|没号|没有号|没有可挂号号源|已没有可挂|号源不足|库存|已被预约|已被抢|被抢|已被锁定|已被他人|号已被|该号已|请重新选择号|号源已失效|号源不存在|余号不足|已挂出|已占用|资源不足|号位|手慢|已无号|没有余号|号已约|锁定失败|当前号源不可|号源无效|操作太频繁|请稍后再|稍后再试|稍后重试|请求过多|访问频繁|too many|try again/i.test(String(message || ""));
 }
 
+function isTreatIdError(message) {
+  return /获取诊疗ID失败|2DP_4214/.test(String(message || ""));
+}
+
 function isDuplicateOrderError(message) {
   return /已有.*订单|存在.*订单|未支付|待支付|重复.*预约|重复.*挂号|请勿重复|已经预约|已预约该|已挂过|同一.*医生|已有号/.test(String(message || ""));
 }
@@ -1378,6 +1382,7 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         requestedAt: requestedAt
       });
       if (captcha && flow) flow.push(orderFlowLine("检测到验证码信号，按策略继续重试（不传验证码）"));
+      if (!captcha && isTreatIdError(message) && flow) flow.push(orderFlowLine("获取诊疗ID失败，按策略立即再提交一次：" + message));
       if (!captcha && isDeptQuotaError(message)) {
         // 一天内本科室限约：可能是未支付占用名额，不阻断、不停监控，继续轮询
         person.blocked = false;
@@ -1399,7 +1404,7 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         if (flow) flow.push(orderFlowLine("检测到已有订单/未支付，移除该时段" + (leftPoints.length ? "，剩余时段继续监控" : "，该就诊人本医生时段已完成") + "：" + message));
         return attempts;
       }
-      if (!captcha && !isStockError(message)) {
+      if (!captcha && !isStockError(message) && !isTreatIdError(message)) {
         if (rememberLockSuccess(person) && !(person.points && person.points.length)) {
           person.locked = true;
           person.blocked = false;
