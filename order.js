@@ -1408,9 +1408,9 @@ async function lockPerson(channel, person, point, signal, flow, options) {
           return attempts;
         }
         person.locked = false;
-        person.blocked = true;
+        person.blocked = false;
         person.blockReason = message;
-        if (flow) flow.push(orderFlowLine("非库存失败，标记阻断：" + message));
+        if (flow) flow.push(orderFlowLine("下单失败，继续监控：" + message));
         return attempts;
       }
     }
@@ -1426,7 +1426,7 @@ async function lockOpened(channel, opened, helpers) {
   const orders = channel.orders || [];
   if (!orders.length) return { handled: false, stop: false, blocked: false };
   const settled = lockStop(orders);
-  if (settled.stop) return { handled: true, stop: true, blocked: settled.blocked };
+  if (settled.stop) return { handled: true, stop: true, blocked: settled.blocked, allLocked: Boolean(settled.allLocked) };
   const doctorName = (channel.doctor && channel.doctor.doctorname) || "";
   const flow = [];
   const patients = orders.map(function (person) {
