@@ -3,15 +3,37 @@ const path = require("path");
 const crypto = require("crypto");
 const { callApi } = require("./uhapi");
 const proxy = require("./proxy");
+const { recognizeCaptcha, normalizeImageBase64 } = require("./captcha");
 
 const DATA_DIR = path.join(__dirname, "data");
 const ACCOUNT_FILE = path.join(DATA_DIR, "order-accounts.json");
 const RECORD_FILE = path.join(DATA_DIR, "order-records.json");
+const CAPTCHA_DIR = path.join(__dirname, "order-logs", "captcha");
 let getEnv = function () {
   return require("./env");
 };
 
 let writeOrderLog = function () {};
+
+function captchaFlow(flow, text) {
+  if (flow) flow.push(orderFlowLine("【图形码】" + text));
+}
+
+function saveCaptchaImage(imageRaw, meta) {
+  try {
+    const b64 = normalizeImageBase64(imageRaw);
+    if (!b64) return "";
+    fs.mkdirSync(CAPTCHA_DIR, { recursive: true });
+    const stamp = new Date().toISOString().replace(/[:.]/g, "-");
+    const round = (meta && meta.round) || "na";
+    const code = String((meta && meta.code) || "pending").replace(/[^\w.-]/g, "_").slice(0, 32);
+    const file = path.join(CAPTCHA_DIR, stamp + "_" + round + "_" + code + ".png");
+    fs.writeFileSync(file, Buffer.from(b64, "base64"));
+    return file;
+  } catch (error) {
+    return "";
+  }
+}
 
 function configure(reader, options) {
   getEnv = reader;
@@ -51,9 +73,33 @@ function resourceBrief(item) {
 }
 
 const refreshing = new Map();
+const accountOrderLocks = new Map();
 let treatTypeCache = "";
 
 const AUTH_EXPIRED_MESSAGE = "登录已过期，请使用手机号密码重新登录";
+
+async function withAccountOrderLock(accountId, task) {
+  const key = String(accountId || "");
+  if (!key) return task();
+  const previous = accountOrderLocks.get(key) || Promise.resolve();
+  let release;
+  const gate = new Promise(function (resolve) {
+    release = resolve;
+  });
+  const chained = previous.then(function () {
+    return gate;
+  }, function () {
+    return gate;
+  });
+  accountOrderLocks.set(key, chained);
+  try {
+    await previous.catch(function () {});
+    return await task();
+  } finally {
+    release();
+    if (accountOrderLocks.get(key) === chained) accountOrderLocks.delete(key);
+  }
+}
 
 function readJson(file, fallback) {
   try {
@@ -1189,6 +1235,193 @@ function isCaptchaSignal(message, data) {
   return /验证码|图形码|imgcode/i.test(String(message || ""));
 }
 
+function captchaImageFromPayload(value) {
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (!value || typeof value !== "object") return "";
+  if (typeof value.result === "string" && value.result.trim()) return value.result.trim();
+  if (typeof value.img === "string" && value.img.trim()) return value.img.trim();
+  if (typeof value.image === "string" && value.image.trim()) return value.image.trim();
+  if (typeof value.codeImage === "string" && value.codeImage.trim()) return value.codeImage.trim();
+  if (value.data != null) return captchaImageFromPayload(value.data);
+  return "";
+}
+
+async function fetchCaptchaImage(account, signal, options) {
+  options = options || {};
+  let proxyUrl = options.proxyUrl || "";
+  let dispatcher = options.dispatcher || null;
+  const record = await callApi("patient", "sysimg/code", {}, signal, {
+    ticket: account.ticket,
+    proxyUrl: proxyUrl,
+    dispatcher: dispatcher,
+    proxyFallback: true,
+    onProxyFallback: function (error) {
+      proxyUrl = "";
+      dispatcher = null;
+      if (typeof options.onProxyFallback === "function") options.onProxyFallback(error);
+    }
+  });
+  const raw = captchaImageFromPayload(payloadOf(record)) || captchaImageFromPayload(record && record.response);
+  if (!raw || !normalizeImageBase64(raw)) {
+    const error = new Error("未获取到图形码图片");
+    error.captchaRecognize = true;
+    error.record = record;
+    throw error;
+  }
+  return {
+    raw: raw,
+    proxyUrl: proxyUrl,
+    dispatcher: dispatcher
+  };
+}
+
+function truthyFlag(value) {
+  return value === true || value === 1 || String(value).toLowerCase() === "true";
+}
+
+async function queryNeedCaptcha(account, person, point, signal, flow, options) {
+  options = options || {};
+  if (options.forceCaptcha) {
+    captchaFlow(flow, "策略=强制拉码（上次验证码未通过/显式要求）");
+    return true;
+  }
+  const body = {
+    hospitaluid: point.hospitaluid || options.hospitaluid || "",
+    deptuid: point.deptuid || options.deptuid || "",
+    doctoruid: options.doctoruid || point.doctoruid || "",
+    commonid: person.patientId || "",
+    mainid: account.userid || "",
+    resultProcess: false
+  };
+  try {
+    captchaFlow(flow,
+      "查询 validationRules" +
+      (body.doctoruid ? " doctoruid=" + body.doctoruid : "") +
+      (body.deptuid ? " deptuid=" + body.deptuid : "") +
+      (body.commonid ? " patient=" + body.commonid : "")
+    );
+    const record = await callApi("patient", "app/query/validationRules", body, signal, {
+      ticket: account.ticket,
+      proxyUrl: options.proxyUrl || "",
+      dispatcher: options.dispatcher || null,
+      proxyFallback: true,
+      onProxyFallback: function (error) {
+        captchaFlow(flow, "validationRules 代理失败回退直连 err=" + ((error && error.message) || "未知错误"));
+      }
+    });
+    const data = payloadOf(record) || {};
+    const nested = data.result && !Array.isArray(data.result) ? data.result : null;
+    const need = truthyFlag(data.imgCode) || truthyFlag(nested && nested.imgCode);
+    captchaFlow(flow,
+      "validationRules 结果 imgCode=" + String(data.imgCode) +
+      " => " + (need ? "需要图形码" : "不需要图形码")
+    );
+    return need;
+  } catch (error) {
+    if (error && error.name === "AbortError") throw error;
+    // 规则查询失败时不盲目拉码；若实际需要，下单返回验证码信号后再强制识别重试
+    captchaFlow(flow, "validationRules 查询失败，暂不拉码 err=" + ((error && error.message) || "未知错误"));
+    return false;
+  }
+}
+
+async function prepareCaptchaCode(account, person, point, signal, flow, options) {
+  options = options || {};
+  const patient = person && (person.patientName || person.patientId) || "";
+  const accountLabel = (account && (account.phone || account.id)) || "";
+  const need = await queryNeedCaptcha(account, person, point, signal, flow, options);
+  if (!need) {
+    captchaFlow(flow, "跳过拉码 account=" + accountLabel + " patient=" + patient + "（validationRules.imgCode 未要求）");
+    return {
+      code: "",
+      sticky: false,
+      proxyUrl: options.proxyUrl || "",
+      dispatcher: options.dispatcher || null
+    };
+  }
+
+  const env = getEnv() || {};
+  const token = String(env.captchaToken || "").trim();
+  const type = String(env.captchaType || "10103").trim() || "10103";
+  if (!token) {
+    const error = new Error("未配置 captchaToken（env.js），无法识别图形码");
+    error.captchaRecognize = true;
+    throw error;
+  }
+  // 严格串行：先拿到本轮图片字节，再识别这同一份图片，禁止中途再次刷新 sysimg/code。
+  // 同账号并发下单的互斥由 withAccountOrderLock 保证，避免 A 拉码后被 B 刷新导致服务端答案错位。
+  const captchaRound = crypto.randomBytes(4).toString("hex");
+  const startedAt = Date.now();
+  captchaFlow(flow,
+    "开始 round=" + captchaRound +
+    " account=" + accountLabel +
+    " patient=" + patient +
+    " type=" + type +
+    " force=" + (options.forceCaptcha ? "是" : "否")
+  );
+  captchaFlow(flow, "请求 sysimg/code round=" + captchaRound);
+  const fetchStarted = Date.now();
+  const fetched = await fetchCaptchaImage(account, signal, {
+    proxyUrl: options.proxyUrl || "",
+    dispatcher: options.dispatcher || null,
+    onProxyFallback: function (error) {
+      captchaFlow(flow,
+        "sysimg/code 代理失败回退直连 round=" + captchaRound +
+        " err=" + ((error && error.message) || "未知错误")
+      );
+    }
+  });
+  const imageRaw = fetched.raw;
+  const imageB64 = normalizeImageBase64(imageRaw);
+  const imageFingerprint = imageB64.slice(0, 24);
+  const fetchMs = Date.now() - fetchStarted;
+  captchaFlow(flow,
+    "拉码成功 round=" + captchaRound +
+    " 耗时=" + fetchMs + "ms" +
+    " 通道=" + (fetched.proxyUrl ? "代理" : "直连") +
+    " bytes=" + imageB64.length +
+    " img=" + imageFingerprint
+  );
+  captchaFlow(flow, "送云码识别 round=" + captchaRound + " type=" + type + "（识别API直连）");
+  const ocrStarted = Date.now();
+  const recognized = await recognizeCaptcha(imageRaw, {
+    token: token,
+    type: type,
+    signal: signal
+  });
+  const ocrMs = Date.now() - ocrStarted;
+  const rawCode = String((recognized && recognized.code) || "").trim();
+  // 医院侧大小写敏感时，统一小写更稳；成功样本也多为小写
+  const code = rawCode.toLowerCase();
+  if (!code) {
+    const saved = saveCaptchaImage(imageRaw, { round: captchaRound, code: "empty" });
+    captchaFlow(flow, "识别结果为空 round=" + captchaRound + (saved ? " 图=" + saved : ""));
+    const error = new Error("图形码识别结果为空");
+    error.captchaRecognize = true;
+    throw error;
+  }
+  const saved = saveCaptchaImage(imageRaw, { round: captchaRound, code: code });
+  captchaFlow(flow,
+    "识别完成 round=" + captchaRound +
+    " raw=" + rawCode +
+    " submit=" + code +
+    (rawCode !== code ? "（已转小写）" : "") +
+    " 耗时=" + ocrMs + "ms" +
+    " 总耗时=" + (Date.now() - startedAt) + "ms" +
+    " img=" + imageFingerprint +
+    (saved ? " 存图=" + path.basename(saved) : "")
+  );
+  return {
+    code: code,
+    sticky: true,
+    proxyUrl: fetched.proxyUrl || "",
+    dispatcher: fetched.dispatcher || null,
+    round: captchaRound,
+    imageFingerprint: imageFingerprint,
+    savedImage: saved
+  };
+}
+
 function lockStop(orders) {
   const list = orders || [];
   if (!list.length) return { stop: false, blocked: false, allLocked: false };
@@ -1217,68 +1450,124 @@ function attemptText(attempt, index) {
 
 async function ensureOnce(account, person, point, signal, flow, options) {
   options = options || {};
-  const type = await treatType(account.ticket);
-  const body = {
-    hospitaluid: point.hospitaluid,
-    accesstype: point.accesstype,
-    resid: point.periodOnly ? 0 : point.id,
-    commonpeopleid: person.patientId,
-    workid: point.workid || point.workuid,
-    treattype: type,
-    mtype: "3",
-    illnessdesc: "无",
-    userid: account.userid,
-    commonpeoplename: person.patientName
-  };
-  if (String(point.accesstype) === "2" && point.orderparam) body.orderparam = point.orderparam;
-  delete body.code;
-  const target = [person.patientName, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
-  const reqBrief = "resid=" + body.resid + " workid=" + body.workid + " treattype=" + body.treattype + (point.periodOnly ? " 按时段" : "");
-  const proxyUrl = options.proxyUrl || "";
-  const proxyIp = options.proxyIp || "";
-  const dispatcher = options.dispatcher || null;
-  if (flow) {
-    flow.push(orderFlowLine(
-      "调用下单接口：" + target + "；" + reqBrief +
-      (proxyIp ? "；代理 " + proxyIp : "；直连")
-    ));
-  }
-  try {
-    const record = await callApi("patient", "order/ensure", body, signal, {
-      ticket: account.ticket,
-      proxyUrl: proxyUrl,
-      dispatcher: dispatcher,
-      proxyFallback: true,
-      onProxyFallback: function (error) {
+  // 同账号串行：拉码/识别/下单整段互斥，避免并发刷新 sysimg/code 导致服务端答案与本地识别错位
+  return withAccountOrderLock(account && account.id, async function () {
+    const type = await treatType(account.ticket);
+    const body = {
+      hospitaluid: point.hospitaluid,
+      accesstype: point.accesstype,
+      resid: point.periodOnly ? 0 : point.id,
+      commonpeopleid: person.patientId,
+      workid: point.workid || point.workuid,
+      treattype: type,
+      mtype: "3",
+      illnessdesc: "无",
+      userid: account.userid,
+      commonpeoplename: person.patientName
+    };
+    if (String(point.accesstype) === "2" && point.orderparam) body.orderparam = point.orderparam;
+    delete body.code;
+    const target = [person.patientName, point.workdate, point.periodname, point.starttime].filter(Boolean).join(" ");
+    const reqBrief = "resid=" + body.resid + " workid=" + body.workid + " treattype=" + body.treattype + (point.periodOnly ? " 按时段" : "");
+    let proxyUrl = options.proxyUrl || "";
+    let proxyIp = options.proxyIp || "";
+    let dispatcher = options.dispatcher || null;
+    let captchaCode = "";
+    let captchaSticky = false;
+    try {
+      const prepared = await prepareCaptchaCode(account, person, point, signal, flow, {
+        proxyUrl: proxyUrl,
+        dispatcher: dispatcher,
+        doctoruid: options.doctoruid || "",
+        hospitaluid: options.hospitaluid || "",
+        deptuid: options.deptuid || "",
+        forceCaptcha: Boolean(options.forceCaptcha)
+      });
+      captchaCode = (prepared && prepared.code) || "";
+      captchaSticky = Boolean(prepared && prepared.sticky && captchaCode);
+      if (captchaCode) body.code = captchaCode;
+      // 有图形码时：下单必须与拉码走同一通道，禁止中途代理失败再回退直连（否则服务端校验易失败）
+      if (captchaSticky) {
+        proxyUrl = (prepared && prepared.proxyUrl) || "";
+        dispatcher = (prepared && prepared.dispatcher) || null;
+        if (!proxyUrl) proxyIp = "";
+        captchaFlow(flow,
+          "通道对齐 round=" + ((prepared && prepared.round) || "") +
+          " ensure=" + (proxyUrl ? ("代理 " + (proxyIp || proxyUrl)) : "直连") +
+          " 禁止回退改路 code=" + captchaCode +
+          (prepared && prepared.imageFingerprint ? " img=" + prepared.imageFingerprint : "")
+        );
+      }
+    } catch (error) {
+      if (error && error.name === "AbortError") throw error;
+      captchaFlow(flow, "准备失败 err=" + ((error && error.message) || "未知错误"));
+      error.captchaCode = captchaCode || "";
+      throw error;
+    }
+    if (flow) {
+      flow.push(orderFlowLine(
+        "调用下单接口：" + target + "；" + reqBrief +
+        (captchaCode ? "；图形码=" + captchaCode : "；无图形码") +
+        (proxyIp ? "；代理 " + proxyIp : "；直连")
+      ));
+      if (captchaCode) {
+        captchaFlow(flow, "提交 order/ensure 携带 code=" + captchaCode + " sticky=" + (captchaSticky ? "是" : "否"));
+      }
+    }
+    try {
+      const record = await callApi("patient", "order/ensure", body, signal, {
+        ticket: account.ticket,
+        proxyUrl: proxyUrl,
+        dispatcher: dispatcher,
+        proxyFallback: captchaSticky ? false : true,
+        onProxyFallback: captchaSticky ? null : function (error) {
+          if (flow) {
+            flow.push(orderFlowLine(
+              "下单代理失败，回退直连：" + ((error && error.message) || "未知错误")
+            ));
+          }
+        }
+      });
+      const data = payloadOf(record) || {};
+      const info = data.orderinfo || data;
+      if (info && (info.orderid || info.orderno || data.orderinfo)) {
+        const orderNo = (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
+        const usedProxyIp = record.proxy ? proxyIp : "";
         if (flow) {
           flow.push(orderFlowLine(
-            "下单代理失败，回退直连：" + ((error && error.message) || "未知错误")
+            "下单结果：成功 " + orderNo +
+            (captchaCode ? "；图形码=" + captchaCode : "；无图形码") +
+            (usedProxyIp ? "；代理 " + usedProxyIp : (proxyIp ? "；已回退直连" : "；直连"))
           ));
         }
+        return { orderNo: orderNo, proxyIp: usedProxyIp, captchaCode: captchaCode };
       }
-    });
-    const data = payloadOf(record) || {};
-    const info = data.orderinfo || data;
-    if (info && (info.orderid || info.orderno || data.orderinfo)) {
-      const orderNo = (data.orderinfo && (data.orderinfo.orderno || data.orderinfo.orderid)) || info.orderno || info.orderid || "已锁号";
-      const usedProxyIp = record.proxy ? proxyIp : "";
-      if (flow) {
+      const error = new Error((data && data.msg) || "锁号没有返回订单");
+      error.captcha = isCaptchaSignal(error.message, data);
+      error.payload = data;
+      error.captchaCode = captchaCode;
+      error.proxyIp = record.proxy ? proxyIp : "";
+      throw error;
+    } catch (error) {
+      if (error && !error.captchaCode) error.captchaCode = captchaCode;
+      if (error && error.proxyIp == null) error.proxyIp = captchaSticky ? proxyIp : "";
+      if (flow && !(error && error.name === "AbortError")) {
         flow.push(orderFlowLine(
-          "下单结果：成功 " + orderNo + (usedProxyIp ? "；代理 " + usedProxyIp : (proxyIp ? "；已回退直连" : ""))
+          "下单结果：失败 " + ((error && error.message) || "未知错误") +
+          (captchaCode ? "；图形码=" + captchaCode : "") +
+          (proxyIp ? "；代理 " + proxyIp : "；直连")
         ));
+        if (captchaCode || (error && error.captcha)) {
+          captchaFlow(flow,
+            "ensure 失败 code=" + (captchaCode || "-") +
+            " msg=" + ((error && error.message) || "未知错误") +
+            " captchaSignal=" + (error && error.captcha ? "是" : "否")
+          );
+        }
       }
-      return { orderNo: orderNo, proxyIp: usedProxyIp };
+      throw error;
     }
-    const error = new Error((data && data.msg) || "锁号没有返回订单");
-    error.captcha = isCaptchaSignal(error.message, data);
-    error.payload = data;
-    throw error;
-  } catch (error) {
-    if (flow && !(error && error.name === "AbortError")) {
-      flow.push(orderFlowLine("下单结果：失败 " + ((error && error.message) || "未知错误")));
-    }
-    throw error;
-  }
+  });
 }
 
 function personQueued(channel, person) {
@@ -1300,6 +1589,16 @@ async function lockPerson(channel, person, point, signal, flow, options) {
   const attempts = [];
   let account = await accountTicket(person.accountId);
   let refreshed = false;
+  let forceCaptcha = Boolean(options.forceCaptcha);
+  const doctor = (channel && channel.doctor) || {};
+  const ensureOptionsBase = {
+    proxyUrl: options.proxyUrl || "",
+    proxyIp: options.proxyIp || "",
+    dispatcher: options.dispatcher || null,
+    doctoruid: options.doctoruid || doctor.id || doctor.doctoruid || doctor.doctorId || "",
+    hospitaluid: options.hospitaluid || point.hospitaluid || doctor.hospitaluid || "",
+    deptuid: options.deptuid || point.deptuid || doctor.deptuid || ""
+  };
   for (let i = 0; i < 2; i++) {
     if (!personQueued(channel, person) || !channel.running) {
       if (flow) flow.push(orderFlowLine("跳过下单：" + (person.patientName || "") + " 已不在队列或监控已停止"));
@@ -1308,19 +1607,25 @@ async function lockPerson(channel, person, point, signal, flow, options) {
     let requestedAt = "";
     try {
       requestedAt = stampNow();
-      const result = await ensureOnce(account, person, point, signal, flow, options);
+      const result = await ensureOnce(account, person, point, signal, flow, Object.assign({}, ensureOptionsBase, {
+        forceCaptcha: forceCaptcha
+      }));
       const orderNo = result && result.orderNo != null ? result.orderNo : result;
       const usedProxyIp = (result && result.proxyIp) || "";
+      const captchaCode = (result && result.captchaCode) || "";
       if (!personQueued(channel, person)) {
         if (!channel.orders) channel.orders = [];
         channel.orders.push(person);
       }
       attempts.push({
         ok: true,
-        message: "锁号成功 " + orderNo + " " + (usedProxyIp ? "代理 " + usedProxyIp : "直连"),
+        message: "锁号成功 " + orderNo +
+          (captchaCode ? " 图形码=" + captchaCode : "") +
+          " " + (usedProxyIp ? "代理 " + usedProxyIp : "直连"),
         at: new Date().toISOString(),
         requestedAt: requestedAt,
-        proxyIp: usedProxyIp
+        proxyIp: usedProxyIp,
+        captchaCode: captchaCode
       });
       // 锁单成功后，移除该就诊人本次锁单对应的时段；若仍有其他时段则继续监控，全部锁完才标记 locked=true
       const remainingPoints = (person.points || []).filter(function (p) {
@@ -1331,6 +1636,7 @@ async function lockPerson(channel, person, point, signal, flow, options) {
       person.orderNo = String(orderNo);
       person.lockedAt = new Date().toISOString();
       person.proxyIp = usedProxyIp;
+      person.captchaCode = captchaCode;
       person.requestMode = usedProxyIp ? ("代理 " + usedProxyIp) : "直连";
       person.lockedSlot = {
         hospitalname: point.hospitalname || "",
@@ -1374,16 +1680,27 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         return attempts;
       }
       const message = error.message || "锁号失败";
+      const captchaCode = error.captchaCode || "";
+      const usedProxyIp = error.proxyIp || ensureOptionsBase.proxyIp || "";
       const captcha = Boolean(error.captcha) || isCaptchaSignal(message, error.payload || payloadOf(error.record));
+      const captchaPrepareFailed = Boolean(error.captchaRecognize);
+      const captchaNote = captchaCode ? " 图形码=" + captchaCode : "";
       attempts.push({
         ok: false,
-        message: captcha ? "出现验证码，继续不传验证码下单 " + message : message,
+        message: (captcha
+          ? "验证码未通过，刷新图形码后重试 "
+          : (captchaPrepareFailed ? "图形码识别失败，准备重试 " : "")) + message + captchaNote +
+          (usedProxyIp ? " 代理 " + usedProxyIp : ""),
         at: new Date().toISOString(),
-        requestedAt: requestedAt
+        requestedAt: requestedAt,
+        captchaCode: captchaCode,
+        proxyIp: usedProxyIp
       });
-      if (captcha && flow) flow.push(orderFlowLine("检测到验证码信号，按策略继续重试（不传验证码）"));
+      if (captcha || captchaPrepareFailed) forceCaptcha = true;
+      if (captcha && flow) flow.push(orderFlowLine("验证码校验失败，下次强制拉图形码重试：" + message + captchaNote));
+      if (captchaPrepareFailed && flow) flow.push(orderFlowLine("图形码准备失败，按策略重试：" + message));
       if (!captcha && isTreatIdError(message) && flow) flow.push(orderFlowLine("获取诊疗ID失败，按策略立即再提交一次：" + message));
-      if (!captcha && isDeptQuotaError(message)) {
+      if (!captcha && !captchaPrepareFailed && isDeptQuotaError(message)) {
         // 一天内本科室限约：可能是未支付占用名额，不阻断、不停监控，继续轮询
         person.blocked = false;
         person.blockReason = "";
@@ -1391,7 +1708,7 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         if (flow) flow.push(orderFlowLine("检测到本科室当日限约，继续监控轮询（可能未支付占用）：" + message));
         return attempts;
       }
-      if (!captcha && isDuplicateOrderError(message)) {
+      if (!captcha && !captchaPrepareFailed && isDuplicateOrderError(message)) {
         // 已有未支付/重复预约：移除当前冲突时段，剩余时段继续监控
         const leftPoints = (person.points || []).filter(function (p) {
           return !samePeriod(p, point);
@@ -1404,7 +1721,7 @@ async function lockPerson(channel, person, point, signal, flow, options) {
         if (flow) flow.push(orderFlowLine("检测到已有订单/未支付，移除该时段" + (leftPoints.length ? "，剩余时段继续监控" : "，该就诊人本医生时段已完成") + "：" + message));
         return attempts;
       }
-      if (!captcha && !isStockError(message) && !isTreatIdError(message)) {
+      if (!captcha && !captchaPrepareFailed && !isStockError(message) && !isTreatIdError(message)) {
         if (rememberLockSuccess(person) && !(person.points && person.points.length)) {
           person.locked = true;
           person.blocked = false;
@@ -1699,7 +2016,11 @@ async function lockOpened(channel, opened, helpers) {
     const decideNotes = [];
     groups.forEach(function (group) {
       const seats = seatCount(group.work);
-      const chosen = shuffle(group.racers).slice(0, Math.max(0, seats));
+      // 号源足够：按名额分配；号源不足：全部候选并发争抢，谁成功算谁的
+      const scarce = seats > 0 && group.racers.length > seats;
+      const chosen = scarce
+        ? group.racers.slice()
+        : shuffle(group.racers).slice(0, Math.max(0, seats));
       const chosenSet = new Set(chosen);
       const key = workKey(group.work);
       const free = shuffle(bookable.filter(function (entry) {
@@ -1713,16 +2034,30 @@ async function lockOpened(channel, opened, helpers) {
         " listed=" + (listed ? "是" : "否") +
         " 可约号位=" + free.length +
         " 分配名额=" + seats +
-        " 候选人数=" + group.racers.length
+        " 候选人数=" + group.racers.length +
+        " 模式=" + (scarce ? "号源不足并发争抢" : "足额分配")
       );
       chosen.forEach(function (racer, index) {
-        const resource = free[index] || null;
-        if (listed && !resource) return;
-        batch.push({ racer: racer, point: pointFor(racer.person, group.work, listed ? resource : null) });
+        let resource = null;
+        if (listed) {
+          if (scarce) {
+            // 不足时允许多人打同一/少量号位；无明细号位则退回按时段争抢
+            resource = free.length ? free[index % free.length] : null;
+          } else {
+            resource = free[index] || null;
+            if (!resource) return;
+          }
+        }
+        batch.push({
+          racer: racer,
+          point: pointFor(racer.person, group.work, resource)
+        });
       });
-      group.racers.forEach(function (racer) {
-        if (!chosenSet.has(racer)) racer.cursor += 1;
-      });
+      if (!scarce) {
+        group.racers.forEach(function (racer) {
+          if (!chosenSet.has(racer)) racer.cursor += 1;
+        });
+      }
     });
     if (decideNotes.length) flow.push(orderFlowLine("号位分配：" + decideNotes.join("；")));
     if (!batch.length) {

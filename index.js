@@ -1220,10 +1220,21 @@ async function pushMonitorOutcome(doctor, opened, detectedAt, outcome) {
     lines.push("下单结果");
     records.forEach(function (item) {
       lines.push([item.patientName, item.workdate, item.periodname, item.starttime].filter(Boolean).join(" "));
-      lines.push("请求方式：" + (item.proxyIp ? ("代理 " + item.proxyIp) : "直连"));
+      const attemptProxy = ((item.attempts || []).find(function (attempt) {
+        return attempt && attempt.proxyIp;
+      }) || {}).proxyIp || item.proxyIp || "";
+      lines.push("请求方式：" + (attemptProxy ? ("代理 " + attemptProxy) : "直连"));
+      const captchaCodes = [];
       (item.attempts || []).forEach(function (attempt, index) {
-        lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + (attempt.message || ""));
+        const captchaCode = attempt && attempt.captchaCode ? String(attempt.captchaCode) : "";
+        if (captchaCode) captchaCodes.push(captchaCode);
+        const message = String((attempt && attempt.message) || "");
+        const captchaText = captchaCode && message.indexOf("图形码=") < 0 ? (" 图形码=" + captchaCode) : "";
+        lines.push("第" + (index + 1) + "次：" + (attempt.ok ? "成功" : "失败") + " " + message + captchaText);
       });
+      if (captchaCodes.length) {
+        lines.push("识别图形码：" + captchaCodes.join(" / "));
+      }
     });
     writeOrderLog([nowText() + "-医生【" + (doctor.doctorname || "") + "】" + lines.slice(2).join("；"), ""]);
   } else if (outcome && outcome.cooldownOnly) {
