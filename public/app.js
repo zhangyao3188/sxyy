@@ -654,6 +654,132 @@ function pointIdentity(point) {
   ].join("|");
 }
 
+function periodHintLabel(point) {
+  return [point.workdate, point.periodname].filter(Boolean).join(" ") || "该时段";
+}
+
+function orderWatchPoints(order) {
+  if (!order) return [];
+  if (Array.isArray(order.points) && order.points.length) return order.points;
+  return [];
+}
+
+function sameAccountPeriodConflicts(entries) {
+  const byAccount = new Map();
+  (entries || []).forEach(function (entry) {
+    if (!entry || entry.accountId == null || entry.accountId === "") return;
+    const accountId = String(entry.accountId);
+    if (!byAccount.has(accountId)) byAccount.set(accountId, []);
+    byAccount.get(accountId).push(entry);
+  });
+  const conflicts = [];
+  byAccount.forEach(function (people, accountId) {
+    const unique = [];
+    const seenPatient = new Set();
+    people.forEach(function (person) {
+      const patientId = String(person.patientId || person.userid || person.patientName || "");
+      if (!patientId || seenPatient.has(patientId)) return;
+      seenPatient.add(patientId);
+      unique.push(person);
+    });
+    if (unique.length < 2) return;
+    const periodMap = new Map();
+    unique.forEach(function (person) {
+      (person.points || []).forEach(function (point) {
+        if (!point) return;
+        const key = pointIdentity(point);
+        if (!String(key).replace(/\|/g, "")) return;
+        if (!periodMap.has(key)) {
+          periodMap.set(key, { label: periodHintLabel(point), names: [] });
+        }
+        const row = periodMap.get(key);
+        const name = person.patientName || person.username || "就诊人";
+        if (row.names.indexOf(name) < 0) row.names.push(name);
+      });
+    });
+    const periods = [];
+    periodMap.forEach(function (row) {
+      if (row.names.length >= 2) periods.push(row);
+    });
+    if (!periods.length) return;
+    conflicts.push({
+      accountId: accountId,
+      phone: people[0].phone || accountId,
+      names: unique.map(function (person) {
+        return person.patientName || person.username || "就诊人";
+      }),
+      periods: periods
+    });
+  });
+  return conflicts;
+}
+
+function sameAccountPeriodHint(conflicts) {
+  if (!conflicts || !conflicts.length) return "";
+  return conflicts.map(function (item) {
+    const periods = item.periods.map(function (row) {
+      return row.label + "（" + row.names.join("、") + "）";
+    }).join("；");
+    return "账号 " + item.phone + " 有多名就诊人监听同一时段：" + periods + "。同一账号会串行下单，放号时容易触发“操作太频繁”。";
+  }).join("\n");
+}
+
+function selectedSameAccountConflicts(selectedSlots) {
+  const picked = selectedPatientRows();
+  const points = (selectedSlots && selectedSlots.length) ? periodPoints(selectedSlots) : [];
+  return sameAccountPeriodConflicts(picked.map(function (item) {
+    return {
+      accountId: item.accountId,
+      phone: item.phone || item.accountId,
+      patientId: item.userid,
+      patientName: item.username,
+      points: points
+    };
+  }));
+}
+
+function channelSameAccountConflicts(channel) {
+  const entries = ((channel && channel.orders) || []).map(function (order) {
+    return {
+      accountId: order.accountId,
+      phone: orderAccountPhone(order) || order.accountName || order.accountId,
+      patientId: order.patientId,
+      patientName: order.patientName,
+      points: orderWatchPoints(order)
+    };
+  });
+  return sameAccountPeriodConflicts(entries);
+}
+
+function startMonitorConflictEntries(selectedSlots, picked) {
+  const points = periodPoints(selectedSlots);
+  const entries = (picked || []).map(function (item) {
+    return {
+      accountId: item.accountId,
+      phone: item.phone || item.accountId,
+      patientId: item.userid,
+      patientName: item.username,
+      points: points
+    };
+  });
+  const doctor = page.doctor || {};
+  (page.channels || []).forEach(function (channel) {
+    if (!stillMonitoring(channel)) return;
+    const other = channel.doctor || {};
+    if (String(other.unique_code || other.id || "") !== String(doctor.unique_code || doctor.id || "")) return;
+    (channel.orders || []).forEach(function (order) {
+      entries.push({
+        accountId: order.accountId,
+        phone: orderAccountPhone(order) || order.accountName || order.accountId,
+        patientId: order.patientId,
+        patientName: order.patientName,
+        points: orderWatchPoints(order).length ? orderWatchPoints(order) : (channel.slots || [])
+      });
+    });
+  });
+  return sameAccountPeriodConflicts(entries);
+}
+
 function personSlotEntries(item, rows) {
   const seen = new Set();
   const lines = [];
@@ -856,6 +982,21 @@ function fillChannel(card, channel) {
   } else if (orders) {
     orders.remove();
   }
+  const accountConflicts = channelSameAccountConflicts(channel);
+  let accountTip = card.querySelector(".same-account-tip");
+  if (accountConflicts.length) {
+    if (!accountTip) {
+      accountTip = el("p", "same-account-tip");
+      const stopBtn = card.querySelector("[data-stop]");
+      const actionsBox = card.querySelector(".channel-actions");
+      if (stopBtn) card.insertBefore(accountTip, stopBtn);
+      else if (actionsBox) card.insertBefore(accountTip, actionsBox);
+      else card.append(accountTip);
+    }
+    accountTip.textContent = sameAccountPeriodHint(accountConflicts);
+  } else if (accountTip) {
+    accountTip.remove();
+  }
   let stop = card.querySelector("[data-stop]");
   let actions = card.querySelector(".channel-actions");
   if (channel.status === "running") {
@@ -1042,6 +1183,16 @@ function requestModeText(proxyIp) {
   return ip ? ("代理 " + ip) : "直连";
 }
 
+const copiedSuccessPhones = new Set();
+
+function successCopyKey(channel, order, accountText) {
+  return [
+    (channel && channel.id) || "",
+    (order && (order.recordId || order.orderNo || order.patientId || order.patientName)) || "",
+    accountText || ""
+  ].join("|");
+}
+
 function fillSuccess(card, channel, order) {
   let header = card.querySelector("header");
   if (!header) {
@@ -1079,7 +1230,9 @@ function fillSuccess(card, channel, order) {
   if (accountText) {
     const accountLine = el("span", "account-copy-line");
     accountLine.append(el("span", "account-copy-text", "账号：" + accountText));
-    const copyBtn = el("button", "copy-phone", "复制");
+    const copyKey = successCopyKey(channel, order, accountText);
+    const alreadyCopied = copiedSuccessPhones.has(copyKey);
+    const copyBtn = el("button", "copy-phone" + (alreadyCopied ? " is-copied" : ""), alreadyCopied ? "复制成功" : "复制");
     copyBtn.type = "button";
     copyBtn.title = "复制账号手机号";
     copyBtn.setAttribute("aria-label", "复制账号手机号 " + accountText);
@@ -1088,11 +1241,10 @@ function fillSuccess(card, channel, order) {
       event.stopPropagation();
       copyText(accountText).then(function (ok) {
         if (ok) {
-          copyBtn.textContent = "已复制";
+          copiedSuccessPhones.add(copyKey);
+          copyBtn.textContent = "复制成功";
+          copyBtn.classList.add("is-copied");
           showToast("已复制账号 " + accountText, "success");
-          setTimeout(function () {
-            if (copyBtn.isConnected) copyBtn.textContent = "复制";
-          }, 1500);
         } else {
           showToast("复制失败，请长按号码手动复制", "error");
         }
@@ -1609,6 +1761,29 @@ function renderOrderBox() {
   if (!selected.length) {
     box.append(el("p", "empty tiny", pool.length ? "输入姓名选择就诊人" : "暂无就诊人，请到账号信息中添加"));
     return;
+  }
+  const pickedSlots = allCells().filter(function (slot) {
+    return page.selected.has(slotIdentity(slot));
+  });
+  const pickerConflicts = selectedSameAccountConflicts(pickedSlots);
+  if (pickerConflicts.length) {
+    box.append(el("p", "same-account-tip", sameAccountPeriodHint(pickerConflicts)));
+  } else {
+    const sameAccountPicked = new Map();
+    selected.forEach(function (item) {
+      const accountId = String(item.accountId || "");
+      if (!accountId) return;
+      if (!sameAccountPicked.has(accountId)) sameAccountPicked.set(accountId, []);
+      sameAccountPicked.get(accountId).push(item);
+    });
+    const pending = [];
+    sameAccountPicked.forEach(function (people, accountId) {
+      if (people.length < 2) return;
+      pending.push("账号 " + (people[0].phone || accountId) + " 已选多名就诊人：" + people.map(function (item) {
+        return item.username;
+      }).join("、") + "。开始监控后他们会监听同一批时段，同一账号会串行下单。");
+    });
+    if (pending.length) box.append(el("p", "same-account-tip", pending.join("\n")));
   }
   const people = el("div", "patient-list compact");
   selected.forEach(function (item) {
@@ -3254,6 +3429,11 @@ ui.start.addEventListener("click", async function () {
     };
     const picked = selectedPatientRows();
     if (picked.length) {
+      const conflicts = startMonitorConflictEntries(selected, picked);
+      if (conflicts.length) {
+        const go = window.confirm(sameAccountPeriodHint(conflicts) + "\n\n仍要继续提交监控吗？");
+        if (!go) return;
+      }
       const points = periodPoints(selected);
       payload.orders = {
         patients: picked.map(function (item) {

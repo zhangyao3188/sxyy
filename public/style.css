@@ -1222,6 +1222,19 @@ button.copy-phone {
   -webkit-tap-highlight-color: transparent;
 }
 button.copy-phone:active { color: #163e73; }
+button.copy-phone.is-copied { color: #027a48; }
+.same-account-tip {
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: #b54708;
+  background: #fffaeb;
+  border: 1px solid #fedf89;
+  border-radius: 6px;
+  white-space: pre-line;
+}
+.order-box .same-account-tip { margin: 8px 0 0; }
 button.order-drop {
   background: transparent;
   border: 0;

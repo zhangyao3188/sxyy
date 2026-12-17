@@ -11,8 +11,8 @@ module.exports = {
   captchaToken: "gxA4vnfl7PoKSpkRK_r7MhUq2CxjLVdwlsAWmiQC9a0",
   // 10110 快；配合 minHold 防过快拒码。10103 更慢更贵作备用
   captchaType: "10110",
-  // 自拉到图形码起至少等这么久再 ensure（扫参：≤500 不稳，700 偶发，≥800 稳；取 1000 留余量）
-  captchaMinHoldMs: 1000,
+  // 自拉到图形码起至少等这么久再 ensure（放号场 1000ms 仍有偶发拒码，取 1200 留余量）
+  captchaMinHoldMs: 1200,
   // validationRules.imgCode 缓存秒数（同医生反复查询可跳过）
   captchaRulesCacheSec: 1800
 };
