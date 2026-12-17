@@ -6,7 +6,7 @@
  */
 
 const API_URL = "http://api.jfbym.com/api/YmServer/customApi";
-const DEFAULT_TYPE = "10110"; // 通用数英 1-4 位
+const DEFAULT_TYPE = "10110"; // 与 env.captchaType 一致；调用方未传 type 时的兜底
 
 function normalizeImageBase64(raw) {
   let text = String(raw || "").trim();

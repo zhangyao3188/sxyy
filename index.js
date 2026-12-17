@@ -1170,7 +1170,7 @@ async function doctorJump(doctor) {
 async function sendPush(token, title, content) {
   const response = await fetch("https://www.pushplus.plus/send", {
     method: "POST",
-    headers: { "content-type": "application/json" },
+    headers: { "content-type": "application/json; charset=utf-8" },
     body: JSON.stringify({
       token: token,
       title: title,

@@ -9,6 +9,10 @@ module.exports = {
   accessPassword: "zhangyao3188..",
   // 云码图形识别 token（https://zhuce.jfbym.com 用户中心密钥）；识别请求直连，不走代理
   captchaToken: "gxA4vnfl7PoKSpkRK_r7MhUq2CxjLVdwlsAWmiQC9a0",
-  // 10110=通用数英1-4位；10103=通用数英1~6位plus（文档称识别率更高）
-  captchaType: "10103"
+  // 10110 快；配合 minHold 防过快拒码。10103 更慢更贵作备用
+  captchaType: "10110",
+  // 自拉到图形码起至少等这么久再 ensure（扫参：≤500 不稳，700 偶发，≥800 稳；取 1000 留余量）
+  captchaMinHoldMs: 1000,
+  // validationRules.imgCode 缓存秒数（同医生反复查询可跳过）
+  captchaRulesCacheSec: 1800
 };
