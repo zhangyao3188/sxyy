@@ -33,6 +33,7 @@
     <div class="account-box">
       <button id="monitor-pause" class="monitor-pause" type="button" aria-pressed="false">暂停监控</button>
       <button id="proxy-entry" class="account-link top-proxy" type="button">代理IP</button>
+      <button id="waitlist-entry" class="top-waitlist" type="button">首次放号下单失败自动候补</button>
       <button id="boost-entry" class="account-link top-boost" type="button" aria-pressed="false" title="需先开启代理IP">放号加速</button>
       <button id="alarm-toggle" class="alarm-toggle" type="button" aria-pressed="false">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10v4h4l5 4V6L8 10H4z" fill="currentColor"/><path d="M16 9.5a3.5 3.5 0 010 5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><path d="M18.2 7.2a7 7 0 010 9.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
@@ -115,6 +116,61 @@
       </form>
       <p id="proxy-message" class="login-message" aria-live="polite"></p>
       <div id="proxy-test-result" class="proxy-test-result hidden" aria-live="polite"></div>
+    </div>
+  </div>
+  <div id="waitlist-mask" class="dialog-mask hidden">
+    <div class="dialog" role="dialog" aria-labelledby="waitlist-title">
+      <div class="panel-head">
+        <h2 id="waitlist-title">首次放号下单失败自动候补</h2>
+        <button id="waitlist-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <p class="dialog-subject">这里只保存配置。真正生效要在排班里勾选「首次放号」和「下单失败后自动候补」。</p>
+      <form id="waitlist-form" class="login-form" autocomplete="off">
+        <label for="waitlist-phone">健康会员账号手机号</label>
+        <div class="waitlist-phone-row">
+          <input id="waitlist-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" placeholder="从当前已登录账号中查找">
+          <button id="waitlist-lookup" class="text-btn" type="button">查询</button>
+        </div>
+        <p id="waitlist-vip" class="waitlist-vip">尚未查询</p>
+        <label class="ui-check" for="waitlist-only-not-mine">
+          <input id="waitlist-only-not-mine" class="ui-check-input" type="checkbox" checked>
+          <span class="ui-check-box" aria-hidden="true"></span>
+          <span>仅【非】我的就诊人</span>
+        </label>
+        <label class="ui-check" for="waitlist-only-first">
+          <input id="waitlist-only-first" class="ui-check-input" type="checkbox" checked>
+          <span class="ui-check-box" aria-hidden="true"></span>
+          <span>仅【首次放号】</span>
+        </label>
+        <button id="waitlist-submit" type="submit">保存</button>
+      </form>
+      <p id="waitlist-message" class="login-message" aria-live="polite"></p>
+    </div>
+  </div>
+  <div id="profile-mask" class="dialog-mask hidden">
+    <div class="dialog" role="dialog" aria-labelledby="profile-title">
+      <div class="panel-head">
+        <h2 id="profile-title">补录就诊人资料</h2>
+        <button id="profile-close" class="dialog-close" type="button" aria-label="关闭">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+      </div>
+      <p class="dialog-subject">医院列表会脱敏身份证和手机号，这里只保存在本系统，供后续复制到健康会员账号。</p>
+      <form id="profile-form" class="login-form" autocomplete="off">
+        <label for="profile-smart">粘贴身份信息</label>
+        <textarea id="profile-smart" rows="2" placeholder="粘贴含姓名、身份证、手机号的文本，自动识别回填"></textarea>
+        <button id="profile-smart-btn" class="text-btn" type="button">识别回填</button>
+        <label for="profile-name">姓名</label>
+        <input id="profile-name" name="username" maxlength="30" required>
+        <label for="profile-idcard">身份证号</label>
+        <input id="profile-idcard" name="idcard" maxlength="18" required>
+        <label for="profile-phone">手机号</label>
+        <input id="profile-phone" name="phone" type="tel" inputmode="numeric" maxlength="11" required>
+        <button id="profile-submit" type="submit">保存</button>
+      </form>
+      <p id="profile-message" class="login-message" aria-live="polite"></p>
     </div>
   </div>
   <div id="interval-mask" class="dialog-mask hidden">
@@ -290,11 +346,18 @@
       </div>
       <div id="order-box" class="order-box hidden"></div>
       <div class="schedule-actions">
-        <label class="first-release-row ui-check" for="first-release">
-          <input id="first-release" class="ui-check-input" type="checkbox">
-          <span class="ui-check-box" aria-hidden="true"></span>
-          <span>首次放号</span>
-        </label>
+        <div class="schedule-action-checks">
+          <label class="first-release-row ui-check" for="first-release">
+            <input id="first-release" class="ui-check-input" type="checkbox">
+            <span class="ui-check-box" aria-hidden="true"></span>
+            <span>首次放号</span>
+          </label>
+          <label id="auto-waitlist-row" class="first-release-row ui-check hidden" for="auto-waitlist">
+            <input id="auto-waitlist" class="ui-check-input" type="checkbox">
+            <span class="ui-check-box" aria-hidden="true"></span>
+            <span>下单失败后自动候补</span>
+          </label>
+        </div>
         <button id="start-monitor" type="button" disabled>开始监控</button>
       </div>
     </section>
@@ -307,6 +370,19 @@
       <div id="channels" class="channels"></div>
     </section>
   </main>
+  </div>
+
+  <div id="notice-mask" class="dialog-mask hidden">
+    <div class="dialog notice-dialog" role="dialog" aria-modal="true" aria-labelledby="notice-title">
+      <div class="panel-head">
+        <h2 id="notice-title">提示</h2>
+      </div>
+      <div id="notice-body" class="notice-body"></div>
+      <div class="notice-actions">
+        <button id="notice-cancel" class="text-btn hidden" type="button">取消</button>
+        <button id="notice-ok" type="button">确定</button>
+      </div>
+    </div>
   </div>
 
   <script src="/app.js"></script>

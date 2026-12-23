@@ -85,6 +85,27 @@ const ui = {
   patientMessage: document.querySelector("#patient-message"),
   patientMine: document.querySelector("#patient-mine"),
   firstRelease: document.querySelector("#first-release"),
+  autoWaitlist: document.querySelector("#auto-waitlist"),
+  autoWaitlistRow: document.querySelector("#auto-waitlist-row"),
+  waitlistEntry: document.querySelector("#waitlist-entry"),
+  waitlistMask: document.querySelector("#waitlist-mask"),
+  waitlistClose: document.querySelector("#waitlist-close"),
+  waitlistForm: document.querySelector("#waitlist-form"),
+  waitlistPhone: document.querySelector("#waitlist-phone"),
+  waitlistLookup: document.querySelector("#waitlist-lookup"),
+  waitlistVip: document.querySelector("#waitlist-vip"),
+  waitlistOnlyNotMine: document.querySelector("#waitlist-only-not-mine"),
+  waitlistOnlyFirst: document.querySelector("#waitlist-only-first"),
+  waitlistMessage: document.querySelector("#waitlist-message"),
+  profileMask: document.querySelector("#profile-mask"),
+  profileClose: document.querySelector("#profile-close"),
+  profileForm: document.querySelector("#profile-form"),
+  profileName: document.querySelector("#profile-name"),
+  profileIdcard: document.querySelector("#profile-idcard"),
+  profilePhone: document.querySelector("#profile-phone"),
+  profileSmart: document.querySelector("#profile-smart"),
+  profileSmartBtn: document.querySelector("#profile-smart-btn"),
+  profileMessage: document.querySelector("#profile-message"),
   orderBox: document.querySelector("#order-box"),
   alarmToggle: document.querySelector("#alarm-toggle"),
   alarmLabel: document.querySelector("#alarm-label"),
@@ -269,6 +290,57 @@ function copyText(text) {
     });
   }
   return Promise.resolve(false);
+}
+
+function showNotice(message, options) {
+  const opts = options || {};
+  return new Promise(function (resolve) {
+    const mask = document.querySelector("#notice-mask");
+    const title = document.querySelector("#notice-title");
+    const body = document.querySelector("#notice-body");
+    const ok = document.querySelector("#notice-ok");
+    const cancel = document.querySelector("#notice-cancel");
+    if (!mask || !body || !ok) {
+      resolve(true);
+      return;
+    }
+    if (title) title.textContent = opts.title || "提示";
+    body.replaceChildren();
+    String(message || "").split("\n").forEach(function (line) {
+      body.append(el("p", "", line));
+    });
+    const needConfirm = Boolean(opts.confirm);
+    if (cancel) cancel.classList.toggle("hidden", !needConfirm);
+    ok.textContent = opts.okText || "确定";
+    if (cancel) cancel.textContent = opts.cancelText || "取消";
+    mask.classList.remove("hidden");
+    function finish(result) {
+      mask.classList.add("hidden");
+      ok.removeEventListener("click", onOk);
+      if (cancel) cancel.removeEventListener("click", onCancel);
+      mask.removeEventListener("click", onMask);
+      document.removeEventListener("keydown", onKey);
+      resolve(result);
+    }
+    function onOk() { finish(true); }
+    function onCancel() { finish(false); }
+    function onMask(event) {
+      if (event.target === mask) finish(!needConfirm);
+    }
+    function onKey(event) {
+      if (event.key === "Escape") finish(!needConfirm);
+      if (event.key === "Enter") finish(true);
+    }
+    ok.addEventListener("click", onOk);
+    if (cancel) cancel.addEventListener("click", onCancel);
+    mask.addEventListener("click", onMask);
+    document.addEventListener("keydown", onKey);
+    ok.focus();
+  });
+}
+
+function showConfirm(message, options) {
+  return showNotice(message, Object.assign({ confirm: true }, options || {}));
 }
 
 function showToast(message, type) {
@@ -834,9 +906,32 @@ function paintDoctorName(header, channel) {
   if (channel.orders && channel.orders.length) {
     name.append(el("span", "watch-count", watchingCount(channel) + "位就诊人"));
   }
-  if (channel.firstRelease) {
-    name.append(el("span", "first-release-tag", "首次放号"));
+  if (channel.firstRelease || channel.autoWaitlist) {
+    const tags = el("span", "channel-tags");
+    if (channel.firstRelease) tags.append(el("span", "first-release-tag", "首次放号"));
+    if (channel.autoWaitlist) tags.append(el("span", "first-release-tag", "失败转候补"));
+    name.append(tags);
   }
+}
+
+function monitorPatientProfile(item) {
+  if (item && item.profileComplete != null) {
+    return {
+      complete: Boolean(item.profileComplete),
+      missing: item.missingProfile || []
+    };
+  }
+  const account = (page.accounts || []).find(function (row) {
+    return String(row.id) === String(item && item.accountId);
+  });
+  const person = account && (account.patients || []).find(function (row) {
+    return String(row.userid) === String(item && item.patientId);
+  });
+  if (!person) return { complete: true, missing: [] };
+  return {
+    complete: Boolean(person.profileComplete),
+    missing: person.missingProfile || []
+  };
 }
 
 function gearIcon() {
@@ -955,6 +1050,13 @@ function fillChannel(card, channel) {
       const accountText = orderAccountPhone(item);
       if (accountText) main.append(el("span", "", "账号：" + accountText));
       main.append(el("span", "", "就诊人：" + (item.patientName || "")));
+      if (channel.autoWaitlist) {
+        const profile = monitorPatientProfile(item);
+        if (!profile.complete) {
+          const missing = (profile.missing || []).join("、");
+          main.append(el("span", "profile-warn", missing ? ("资料待补：" + missing + "，失败后不转候补") : "资料待补，失败后不转候补"));
+        }
+      }
       main.append(el("span", success ? "success-time" : "", stateText));
       if (freezeText) {
         const freeze = el("span", "freeze-time", freezeText);
@@ -1573,7 +1675,12 @@ function periodPoints(slots) {
       hospitalname: slot.hospitalname || "",
       deptuid: slot.deptuid || "",
       deptname: slot.deptname || "",
-      workuid: slot.workuid || "",
+      workuid: slot.workuid || slot.workUid || "",
+      workUid: slot.workUid || slot.workuid || "",
+      scheduleWorkId: slot.scheduleWorkId || "",
+      orderprice: slot.orderprice,
+      noplace: slot.noplace || "",
+      doctoruid: slot.doctoruid || "",
       accesstype: slot.accesstype,
       orderparam: slot.orderparam || "",
       supplemented: Boolean(slot.supplemented)
@@ -1943,6 +2050,8 @@ function renderAccountPatientsDialog() {
     if (person.userelation) head.append(el("span", "tag", person.userelation));
     if (person.hasRelation) head.append(el("span", "tag soft", "电子卡"));
     if (person.mine) head.append(el("span", "tag mine", "我的"));
+    if (person.profileComplete) head.append(el("span", "tag soft", "资料完整"));
+    else head.append(el("span", "tag warn", "资料待补"));
     main.append(head);
     const idText = person.idcardMasked || person.idcard || "";
     if (idText) main.append(el("span", "meta", "身份证：" + idText));
@@ -1956,6 +2065,14 @@ function renderAccountPatientsDialog() {
     }
     if (person.userid) main.append(el("span", "meta dim", "ID：" + String(person.userid).slice(0, 8) + "…"));
     const actions = el("div", "account-patient-actions");
+    if (!person.profileComplete) {
+      const fill = el("button", "patient-fill", "补录");
+      fill.type = "button";
+      fill.addEventListener("click", function () {
+        openProfileDialog(person, account);
+      });
+      actions.append(fill);
+    }
     const del = el("button", "order-drop", "删除");
     del.type = "button";
     del.addEventListener("click", function () {
@@ -1975,6 +2092,90 @@ function renderAccountPatientsDialog() {
     row.append(top, foot);
     ui.patientsList.append(row);
   });
+}
+
+function paintWaitlistLookup(lookup) {
+  if (!ui.waitlistVip) return;
+  if (!lookup) {
+    ui.waitlistVip.textContent = "尚未查询";
+    return;
+  }
+  if (!lookup.found) {
+    ui.waitlistVip.textContent = lookup.message || "当前登录账号中没有这个手机号";
+    return;
+  }
+  ui.waitlistVip.textContent = lookup.isHealthVip
+    ? (lookup.vipLabel + "，当前可候补 " + lookup.remaining + " 人")
+    : (lookup.vipLabel + "，还不能候补");
+}
+
+async function loadWaitlistConfig() {
+  const data = await api("/api/waitlist/config");
+  page.waitlistConfig = data;
+  if (ui.waitlistPhone) ui.waitlistPhone.value = data.phone || "";
+  if (ui.waitlistOnlyNotMine) ui.waitlistOnlyNotMine.checked = data.onlyNotMine !== false;
+  if (ui.waitlistOnlyFirst) ui.waitlistOnlyFirst.checked = data.onlyFirstRelease !== false;
+  paintWaitlistLookup(data.lookup);
+  return data;
+}
+
+function openWaitlistDialog() {
+  if (ui.waitlistMask) ui.waitlistMask.classList.remove("hidden");
+  if (ui.waitlistMessage) ui.waitlistMessage.textContent = "";
+  loadWaitlistConfig().catch(function (error) {
+    if (ui.waitlistMessage) ui.waitlistMessage.textContent = error.message;
+  });
+}
+
+function syncAutoWaitlistOption() {
+  const on = Boolean(ui.firstRelease && ui.firstRelease.checked);
+  if (ui.autoWaitlistRow) ui.autoWaitlistRow.classList.toggle("hidden", !on);
+  if (!on && ui.autoWaitlist) ui.autoWaitlist.checked = false;
+}
+
+function openProfileDialog(person, account) {
+  page.profileTarget = { person: person, account: account };
+  if (ui.profileSmart) ui.profileSmart.value = "";
+  if (ui.profileName) ui.profileName.value = person.username || "";
+  if (ui.profileIdcard) ui.profileIdcard.value = "";
+  if (ui.profilePhone) ui.profilePhone.value = "";
+  if (ui.profileMessage) ui.profileMessage.textContent = "";
+  if (ui.profileMask) ui.profileMask.classList.remove("hidden");
+}
+
+function applyProfileIdentityParse(text) {
+  const parsed = parseIdentityText(text);
+  if (!parsed) {
+    if (ui.profileMessage) ui.profileMessage.textContent = "未识别到姓名/身份证/手机号";
+    return false;
+  }
+  if (parsed.name && ui.profileName) ui.profileName.value = parsed.name;
+  if (parsed.idcard && ui.profileIdcard) ui.profileIdcard.value = parsed.idcard;
+  if (parsed.phone && ui.profilePhone) ui.profilePhone.value = parsed.phone;
+  const parts = [];
+  if (parsed.name) parts.push("姓名");
+  if (parsed.idcard) parts.push("身份证");
+  if (parsed.phone) parts.push("手机号");
+  if (ui.profileMessage) ui.profileMessage.textContent = "已识别并回填：" + parts.join("、");
+  return true;
+}
+
+function waitlistPreviewText(preview) {
+  const lines = [];
+  if (preview.lookup && preview.lookup.found) {
+    lines.push(preview.lookup.isHealthVip
+      ? ("健康会员账号可候补 " + preview.remaining + " 人")
+      : "健康会员账号当前不能候补");
+  } else {
+    lines.push((preview.lookup && preview.lookup.message) || "请先配置健康会员账号");
+  }
+  (preview.complete || []).forEach(function (item) {
+    lines.push(item.username + "：资料完整，没问题");
+  });
+  (preview.incomplete || []).forEach(function (item) {
+    lines.push(item.username + "：资料不完整（" + (item.missing || []).join("、") + "），失败后不转候补");
+  });
+  return lines.join("\n");
 }
 
 function openAccountPatients() {
@@ -2869,6 +3070,98 @@ if (ui.patientsRefresh) {
 if (ui.proxyEntry) {
   ui.proxyEntry.addEventListener("click", openProxyDialog);
 }
+if (ui.waitlistEntry) {
+  ui.waitlistEntry.addEventListener("click", openWaitlistDialog);
+}
+if (ui.waitlistClose) {
+  ui.waitlistClose.addEventListener("click", function () {
+    ui.waitlistMask.classList.add("hidden");
+  });
+}
+if (ui.waitlistLookup) {
+  ui.waitlistLookup.addEventListener("click", async function () {
+    if (ui.waitlistMessage) ui.waitlistMessage.textContent = "正在查询…";
+    try {
+      const lookup = await api("/api/waitlist/lookup", { phone: ui.waitlistPhone.value.trim() });
+      paintWaitlistLookup(lookup);
+      if (ui.waitlistMessage) ui.waitlistMessage.textContent = "";
+    } catch (error) {
+      if (ui.waitlistMessage) ui.waitlistMessage.textContent = error.message;
+    }
+  });
+}
+if (ui.waitlistForm) {
+  ui.waitlistForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    if (ui.waitlistMessage) ui.waitlistMessage.textContent = "正在保存…";
+    try {
+      const data = await api("/api/waitlist/config", {
+        phone: ui.waitlistPhone.value.trim(),
+        onlyNotMine: Boolean(ui.waitlistOnlyNotMine && ui.waitlistOnlyNotMine.checked),
+        onlyFirstRelease: Boolean(ui.waitlistOnlyFirst && ui.waitlistOnlyFirst.checked)
+      });
+      page.waitlistConfig = data;
+      paintWaitlistLookup(data.lookup);
+      if (ui.waitlistMessage) ui.waitlistMessage.textContent = "已保存";
+    } catch (error) {
+      if (ui.waitlistMessage) ui.waitlistMessage.textContent = error.message;
+    }
+  });
+}
+if (ui.firstRelease) {
+  ui.firstRelease.addEventListener("change", syncAutoWaitlistOption);
+}
+if (ui.profileClose) {
+  ui.profileClose.addEventListener("click", function () {
+    ui.profileMask.classList.add("hidden");
+  });
+}
+if (ui.profileSmartBtn) {
+  ui.profileSmartBtn.addEventListener("click", function () {
+    applyProfileIdentityParse(ui.profileSmart && ui.profileSmart.value);
+  });
+}
+if (ui.profileSmart) {
+  ui.profileSmart.addEventListener("paste", function () {
+    setTimeout(function () {
+      applyProfileIdentityParse(ui.profileSmart.value);
+    }, 0);
+  });
+  ui.profileSmart.addEventListener("change", function () {
+    if (String(ui.profileSmart.value || "").trim()) applyProfileIdentityParse(ui.profileSmart.value);
+  });
+}
+if (ui.profileName) {
+  ui.profileName.addEventListener("paste", function () {
+    setTimeout(function () {
+      const text = ui.profileName.value;
+      if (/1[3-9]\d{9}/.test(text) || /\d{17}[\dXx]/.test(text)) applyProfileIdentityParse(text);
+    }, 0);
+  });
+}
+if (ui.profileForm) {
+  ui.profileForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    const target = page.profileTarget || {};
+    if (!target.person || !target.account) return;
+    if (ui.profileMessage) ui.profileMessage.textContent = "正在保存…";
+    try {
+      const result = await api("/api/accounts/patients/profile", {
+        id: target.account.id,
+        userid: target.person.userid,
+        username: ui.profileName.value.trim(),
+        idcard: ui.profileIdcard.value.trim(),
+        phone: ui.profilePhone.value.trim()
+      });
+      page.accounts = result.accounts || page.accounts;
+      ui.profileMask.classList.add("hidden");
+      renderAccountPatientsDialog();
+      renderOrderBox();
+    } catch (error) {
+      if (ui.profileMessage) ui.profileMessage.textContent = error.message;
+    }
+  });
+}
 
 if (ui.boostEntry) {
   bindBoostTip();
@@ -3496,13 +3789,24 @@ ui.start.addEventListener("click", async function () {
       doctor: page.doctor,
       slots: selected,
       intervalSeconds: Number(ui.interval.value) || 1,
-      firstRelease: Boolean(ui.firstRelease && ui.firstRelease.checked)
+      firstRelease: Boolean(ui.firstRelease && ui.firstRelease.checked),
+      autoWaitlist: Boolean(ui.autoWaitlist && ui.autoWaitlist.checked)
     };
     const picked = selectedPatientRows();
+    if (payload.autoWaitlist) {
+      const preview = await api("/api/waitlist/preview", {
+        autoWaitlist: true,
+        firstRelease: payload.firstRelease,
+        patients: picked.map(function (item) {
+          return { accountId: item.accountId, userid: item.userid, username: item.username };
+        })
+      });
+      await showNotice(waitlistPreviewText(preview), { title: "候补资料检查" });
+    }
     if (picked.length) {
       const conflicts = startMonitorConflictEntries(selected, picked);
       if (conflicts.length) {
-        const go = window.confirm(sameAccountPeriodHint(conflicts) + "\n\n仍要继续提交监控吗？");
+        const go = await showConfirm(sameAccountPeriodHint(conflicts) + "\n\n仍要继续提交监控吗？", { title: "提交确认" });
         if (!go) return;
       }
       const points = periodPoints(selected);
@@ -3536,11 +3840,13 @@ ui.start.addEventListener("click", async function () {
     page.selected = new Set();
     page.pickedPatients = new Set();
     if (ui.firstRelease) ui.firstRelease.checked = false;
+    if (ui.autoWaitlist) ui.autoWaitlist.checked = false;
+    syncAutoWaitlistOption();
     renderSchedule();
     showToast("已提交监控：" + selected.length + " 个号源", "success");
     if (mobileQuery.matches) setStep(3);
   } catch (error) {
-    alert(error.message);
+    await showNotice(error.message);
   } finally {
     page.submitting = false;
     ui.start.textContent = originalText;
@@ -4013,6 +4319,8 @@ function bootApp() {
   });
   loadFavorites();
   loadProxyConfig();
+  loadWaitlistConfig().catch(function () {});
+  syncAutoWaitlistOption();
   api("/api/state").then(function (data) {
     applyState(data);
     listen();

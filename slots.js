@@ -21,6 +21,8 @@ function flattenWorks(decoded) {
         (day.workList || []).forEach(function (work) {
           slots.push({
             workId: work.id,
+            workUid: work.id,
+            scheduleWorkId: work.workid || "",
             workdate: work.workdate || day.workdate || day.wdate || "",
             weekinfo: work.weekinfo || day.weekinfo || "",
             periodcode: work.periodcode,
@@ -33,6 +35,7 @@ function flattenWorks(decoded) {
             deptname: work.deptname || doc.deptname || "",
             doctoruid: work.doctoruid || doc.id || "",
             orderprice: work.orderprice,
+            noplace: work.noplace || "",
             accesstype: work.accesstype,
             orderparam: work.orderparam || ""
           });
@@ -85,6 +88,10 @@ function workCell(work, day, period, fallback) {
     deptname: (work && work.deptname) || fallback.deptname || "",
     doctoruid: (work && work.doctoruid) || fallback.doctoruid || "",
     workuid: work ? (work.id || work.workuid || "") : "",
+    workUid: work ? (work.id || work.workuid || "") : "",
+    scheduleWorkId: work ? (work.workid || "") : "",
+    orderprice: work ? work.orderprice : "",
+    noplace: work ? (work.noplace || "") : "",
     accesstype: work ? work.accesstype : "",
     orderparam: work ? (work.orderparam || "") : ""
   };
@@ -165,6 +172,10 @@ function buildSupplementedBoard(fallback) {
         deptname: fallback.deptname || "",
         doctoruid: fallback.doctoruid || "",
         workuid: "",
+        workUid: "",
+        scheduleWorkId: "",
+        orderprice: "",
+        noplace: "",
         accesstype: "",
         orderparam: ""
       };

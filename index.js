@@ -5,6 +5,7 @@ const { callApi } = require("./uhapi");
 const slots = require("./slots");
 const order = require("./order");
 const proxy = require("./proxy");
+const waitlist = require("./waitlist");
 const auth = require("./auth");
 let env = require("./env");
 const PORT = Number(process.env.PORT) || 13138;
@@ -146,6 +147,11 @@ function nowText() {
 order.configure(function () {
   return env;
 }, {
+  writeOrderLog: function (lines) {
+    writeOrderLog(lines);
+  }
+});
+waitlist.bind(order, {
   writeOrderLog: function (lines) {
     writeOrderLog(lines);
   }
@@ -316,7 +322,8 @@ function publicChannel(channel) {
     watch: channel.watch,
     hit: channel.hit,
     orders: (channel.orders || []).map(order.publicOrder),
-    firstRelease: Boolean(channel.firstRelease)
+    firstRelease: Boolean(channel.firstRelease),
+    autoWaitlist: Boolean(channel.autoWaitlist)
   };
 }
 
@@ -335,7 +342,8 @@ function channelRecord(channel) {
     watch: channel.watch,
     hit: channel.hit,
     orders: channel.orders || [],
-    firstRelease: Boolean(channel.firstRelease)
+    firstRelease: Boolean(channel.firstRelease),
+    autoWaitlist: Boolean(channel.autoWaitlist)
   };
 }
 
@@ -566,10 +574,12 @@ async function pollChannel(channel) {
     if (!channel.running) return;
     const works = slots.flattenWorks(decoded);
     const opened = [];
+    let slotFieldsChanged = false;
     channel.watch = channel.slots.map(function (slot) {
       const found = works.find(function (work) {
         return slots.sameSlot(work, slot);
       });
+      if (found && fillSlotWorkFields(slot, found)) slotFieldsChanged = true;
       if (found && slots.isOpen(found)) opened.push(found);
       return {
         key: slots.slotKey(slot),
@@ -589,6 +599,7 @@ async function pollChannel(channel) {
     writeSlotLog(channel.doctor.doctorname, true, matched, channel.polls);
     logPollMilestone(channel);
     if (!channel.running) return;
+    if (slotFieldsChanged) persistChannelsNow();
     if (!matched.length) channel.orderAnnounced = "";
     pruneSlotPushGuard(channel);
     if (matched.length && channel.orders && channel.orders.length) {
@@ -597,6 +608,14 @@ async function pollChannel(channel) {
         const outcome = await order.lockOpened(channel, matched, {
           detectedAt: detectedAt
         });
+        try {
+          await waitlist.afterOrders(channel, outcome);
+        } catch (error) {
+          writeOrderLog([
+            nowText() + "-自动候补异常：" + ((error && error.message) || "未知错误"),
+            ""
+          ]);
+        }
         if (outcome.rescan) {
           channel.lastError = "登录已过期，请使用手机号密码重新登录";
           broadcast("accounts", order.listAccounts());
@@ -899,7 +918,13 @@ function mergeSlotLists(lists) {
   lists.forEach(function (list) {
     (list || []).forEach(function (slot) {
       const key = slots.slotKey(slot);
-      if (seen.has(key)) return;
+      if (seen.has(key)) {
+        const existed = merged.find(function (item) {
+          return slots.slotKey(item) === key;
+        });
+        if (existed) fillSlotWorkFields(existed, slot);
+        return;
+      }
       seen.add(key);
       merged.push(slot);
     });
@@ -956,7 +981,39 @@ function consolidateChannels() {
   });
 }
 
-function startChannel(doctor, selected, intervalMs, targets, firstRelease) {
+function fillSlotWorkFields(slot, work) {
+  if (!slot || !work) return false;
+  const workUid = work.workUid || work.workuid || work.workId || work.id || "";
+  const scheduleWorkId = work.scheduleWorkId || work.workid || "";
+  let changed = false;
+  if (workUid && !slot.workUid && !slot.workuid) {
+    slot.workUid = workUid;
+    slot.workuid = workUid;
+    changed = true;
+  } else if (workUid && !slot.workUid) {
+    slot.workUid = workUid;
+    changed = true;
+  }
+  if (scheduleWorkId && !slot.scheduleWorkId) {
+    slot.scheduleWorkId = scheduleWorkId;
+    changed = true;
+  }
+  if (work.orderprice != null && work.orderprice !== "" && (slot.orderprice == null || slot.orderprice === "")) {
+    slot.orderprice = work.orderprice;
+    changed = true;
+  }
+  if (work.noplace && !slot.noplace) {
+    slot.noplace = work.noplace;
+    changed = true;
+  }
+  if (work.doctoruid && !slot.doctoruid) {
+    slot.doctoruid = work.doctoruid;
+    changed = true;
+  }
+  return changed;
+}
+
+function startChannel(doctor, selected, intervalMs, targets, firstRelease, autoWaitlist) {
   const key = doctorKey({ doctor: doctor });
   // 已成功（hit）的通道不参与复用，避免新预约被并入旧成功通道导致监控列表不可见
   const same = Array.from(state.channels.values()).filter(function (item) {
@@ -989,6 +1046,7 @@ function startChannel(doctor, selected, intervalMs, targets, firstRelease) {
       hit: null,
       orders: targets || [],
       firstRelease: Boolean(firstRelease),
+      autoWaitlist: Boolean(autoWaitlist),
       orderAnnounced: "",
       timer: null,
       abort: null
@@ -1007,6 +1065,7 @@ function startChannel(doctor, selected, intervalMs, targets, firstRelease) {
     channel.slots = merged;
     channel.intervalMs = intervalMs;
     channel.firstRelease = Boolean(firstRelease);
+    channel.autoWaitlist = Boolean(autoWaitlist);
     if (targets && targets.length) channel.orders = order.mergeTargets([channel.orders, targets]);
     const pendingOrder = (channel.orders || []).some(function (item) {
       return !item.locked;
@@ -1514,7 +1573,22 @@ const server = http.createServer(async function (req, res) {
       if (!doctor.unique_code) return sendJson(res, 400, { message: "医生资料不完整" });
       if (!selected.length) return sendJson(res, 400, { message: "请选择日期时段" });
       const targets = body.orders ? order.normalizeTargets(body.orders) : [];
-      const channel = startChannel(doctor, selected, intervalMs, targets, Boolean(body.firstRelease));
+      const autoWaitlist = Boolean(body.autoWaitlist);
+      if (autoWaitlist) {
+        await waitlist.previewSubmit({
+          autoWaitlist: true,
+          firstRelease: Boolean(body.firstRelease),
+          patients: body.orders && Array.isArray(body.orders.patients) ? body.orders.patients : []
+        });
+      }
+      const channel = startChannel(doctor, selected, intervalMs, targets, Boolean(body.firstRelease), autoWaitlist);
+      selected.forEach(function (slot) {
+        const current = (channel.slots || []).find(function (item) {
+          return slots.slotKey(item) === slots.slotKey(slot);
+        });
+        if (current) fillSlotWorkFields(current, slot);
+      });
+      persistChannelsNow();
       return sendJson(res, 200, {
         channel: publicChannel(channel),
         monitorPaused: Boolean(state.monitorPaused)
@@ -1680,6 +1754,40 @@ const server = http.createServer(async function (req, res) {
         return sendJson(res, 200, data);
       } catch (error) {
         if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/waitlist/config") {
+      return sendJson(res, 200, await waitlist.publicConfig());
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/waitlist/lookup") {
+      const body = await readBody(req);
+      return sendJson(res, 200, await waitlist.lookupPhone(body.phone));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/waitlist/config") {
+      const body = await readBody(req);
+      return sendJson(res, 200, await waitlist.saveAndLookup(body));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/waitlist/preview") {
+      const body = await readBody(req);
+      return sendJson(res, 200, await waitlist.previewSubmit(body));
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients/profile") {
+      const body = await readBody(req);
+      try {
+        const account = order.fillPatientProfile(
+          body.id || body.accountId,
+          body.userid || body.patientId || body.patientUserId,
+          body
+        );
+        broadcast("accounts", order.listAccounts());
+        return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
+      } catch (error) {
         throw error;
       }
     }
@@ -1870,6 +1978,7 @@ function restoreChannels() {
       hit: item.hit || null,
       orders: Array.isArray(item.orders) ? item.orders : [],
       firstRelease: Boolean(item.firstRelease),
+      autoWaitlist: Boolean(item.autoWaitlist),
       orderAnnounced: "",
       timer: null,
       abort: null

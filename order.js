@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const { callApi } = require("./uhapi");
 const proxy = require("./proxy");
 const { recognizeCaptcha, normalizeImageBase64 } = require("./captcha");
+const patientProfile = require("./patient-profile");
 
 const DATA_DIR = path.join(__dirname, "data");
 const ACCOUNT_FILE = path.join(DATA_DIR, "order-accounts.json");
@@ -158,7 +159,9 @@ function publicAccount(account) {
     scanMessage: expired
       ? (account.scanMessage || (missingPassword ? "请使用手机号密码重新登录" : AUTH_EXPIRED_MESSAGE))
       : "",
-    patients: (account.patients || []).map(publicPatient)
+    patients: (account.patients || []).map(function (person) {
+      return publicPatient(person, account.id);
+    })
   };
 }
 
@@ -196,9 +199,10 @@ function maskIdCard(value) {
   return text.slice(0, 4) + "**********" + text.slice(-4);
 }
 
-function publicPatient(person) {
+function publicPatient(person, accountId) {
   const idcard = String(person.idcard || "").trim();
   const phone = normalizePhone(person.phone);
+  const status = patientProfile.profileStatus(accountId, person);
   return {
     userid: person.userid,
     username: person.username || "",
@@ -212,7 +216,9 @@ function publicPatient(person) {
     address: person.address || "",
     hasRelation: Boolean(person.hasRelation),
     canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
-    mine: Boolean(person.mine)
+    mine: Boolean(person.mine),
+    profileComplete: status.complete,
+    missingProfile: status.missing
   };
 }
 
@@ -376,10 +382,19 @@ function asPeople(record) {
       phone: phone,
       usersexname: sexName === "1" ? "男" : (sexName === "2" ? "女" : sexName),
       birthdate: birthdate,
-      address: address,
-      canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
-      hasRelation: Boolean(person.hasRelation)
-    };
+    address: address,
+    addrprovince: String(person.addrprovince || "").trim(),
+    addrcity: String(person.addrcity || "").trim(),
+    addrcountry: String(person.addrcountry || "").trim(),
+    addrtown: String(person.addrtown || "").trim(),
+    addrvillage: String(person.addrvillage || "").trim(),
+    provinceid: person.provinceid != null ? String(person.provinceid) : "",
+    cityid: person.cityid != null ? String(person.cityid) : "",
+    countryid: person.countryid != null ? String(person.countryid) : "",
+    townid: person.townid != null ? String(person.townid) : "",
+    canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
+    hasRelation: Boolean(person.hasRelation)
+  };
   }).filter(function (person) {
     return person.userid;
   }).sort(function (a, b) {
@@ -1029,7 +1044,9 @@ async function loadResources(accountId, works) {
         points: points
       });
     }
-    return { patients: (account.patients || []).map(publicPatient), groups: groups };
+    return { patients: (account.patients || []).map(function (person) {
+      return publicPatient(person, account.id);
+    }), groups: groups };
   });
 }
 
@@ -1061,7 +1078,12 @@ function cleanPoint(point) {
     deptname: point.deptname || "",
     accesstype: point.accesstype,
     orderparam: point.orderparam || "",
-    supplemented: Boolean(point.supplemented)
+    supplemented: Boolean(point.supplemented),
+    workUid: point.workUid || point.workuid || "",
+    scheduleWorkId: point.scheduleWorkId || "",
+    orderprice: point.orderprice,
+    noplace: point.noplace || "",
+    doctoruid: point.doctoruid || ""
   };
 }
 
@@ -2287,6 +2309,8 @@ async function lockOpened(channel, opened, helpers) {
       const record = {
         id: crypto.randomBytes(8).toString("hex"),
         at: helpers.detectedAt,
+        accountId: racer.person.accountId,
+        patientId: racer.person.patientId,
         accountName: racer.person.accountName,
         patientName: racer.person.patientName,
         doctorName: doctorName,
@@ -2352,12 +2376,18 @@ function publicOrder(order) {
     ? lockCooldownRemaining(Object.assign({}, order, { lockedAt: lockedAt || order.lockedAt }), null)
     : 0;
   const phone = accountPhone(account) || accountPhone({ phone: order.accountId, id: order.accountId }) || "";
+  const person = account && (account.patients || []).find(function (item) {
+    return String(item.userid) === String(order.patientId || "");
+  });
+  const profile = patientProfile.profileStatus(order.accountId, person || { userid: order.patientId });
   return {
     accountId: order.accountId || "",
     accountName: phone || order.accountName || "",
     accountPhone: phone,
     patientId: order.patientId || "",
     patientName: order.patientName || "",
+    profileComplete: Boolean(profile.complete),
+    missingProfile: profile.missing || [],
     userelation: order.userelation || "",
     proxyIp: order.proxyIp || "",
     requestMode: order.proxyIp ? ("代理 " + order.proxyIp) : "直连",
@@ -2752,15 +2782,22 @@ async function addPatient(accountId, input) {
   };
 
   return withTicket(accountId, async function (account) {
+    const previous = (findAccount(account.id) && findAccount(account.id).patients) || account.patients || [];
     const record = await callApi("patient", "app/commonpeople/insert", body, null, { ticket: account.ticket });
     const payload = payloadOf(record);
     const people = await loadPeople(account);
     let accountPublic = storePeople(account.id, people);
-    if (raw.mine) {
-      const added = (accountPublic.patients || []).find(function (person) {
-        return String(person.idcard || "").trim().toUpperCase() === idcard;
+    const added = patientProfile.findAddedPatient(people, previous, username, idcard);
+    if (added && added.userid) {
+      patientProfile.saveSecret(account.id, added.userid, {
+        username: username,
+        idcard: idcard,
+        phone: phone
       });
-      if (added && added.userid) accountPublic = setPatientMine(account.id, added.userid, true);
+      accountPublic = publicAccount(findAccount(account.id));
+    }
+    if (raw.mine && added && added.userid) {
+      accountPublic = setPatientMine(account.id, added.userid, true);
     }
     let message = "添加成功";
     if (typeof payload === "string" && payload) message = payload;
@@ -2772,6 +2809,29 @@ async function addPatient(accountId, input) {
       patients: accountPublic.patients || []
     };
   });
+}
+
+function fillPatientProfile(accountId, patientUserId, input) {
+  const account = findAccount(accountId);
+  if (!account) {
+    const error = new Error("下单账号不存在");
+    error.status = 404;
+    throw error;
+  }
+  const person = (account.patients || []).find(function (item) {
+    return String(item.userid) === String(patientUserId || "");
+  });
+  if (!person) {
+    const error = new Error("就诊人不存在或已删除");
+    error.status = 404;
+    throw error;
+  }
+  patientProfile.saveSecret(account.id, person.userid, {
+    username: (input && input.username) || person.username,
+    idcard: input && input.idcard,
+    phone: input && input.phone
+  });
+  return publicAccount(findAccount(account.id));
 }
 
 async function removePatient(accountId, patientUserId, options) {
@@ -2851,6 +2911,9 @@ async function removePatientCard(accountId, patientUserId) {
 module.exports = {
   configure: configure,
   listAccounts: listAccounts,
+  findAccount: findAccount,
+  withTicket: withTicket,
+  treatType: treatType,
   setActive: setActive,
   removeAccount: removeAccount,
   refreshPatients: refreshPatients,
@@ -2866,6 +2929,7 @@ module.exports = {
   cancelReasons: cancelReasons,
   queryAreas: queryAreas,
   addPatient: addPatient,
+  fillPatientProfile: fillPatientProfile,
   removePatient: removePatient,
   removePatientCard: removePatientCard,
   loadResources: loadResources,
