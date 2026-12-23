@@ -2659,18 +2659,25 @@ async function prefetchOrdersTabCount(tab) {
   }
 }
 
+function sortMineOrders(items) {
+  return (items || []).slice().sort(function (a, b) {
+    return Number(Boolean(b && b.mine)) - Number(Boolean(a && a.mine));
+  });
+}
+
 function renderOrders(items, append) {
   if (!append) {
-    page._ordersCache = items.slice();
-    ui.ordersList.replaceChildren();
+    page._ordersCache = sortMineOrders(items);
   } else {
-    page._ordersCache = (page._ordersCache || []).concat(items);
+    page._ordersCache = sortMineOrders((page._ordersCache || []).concat(items));
   }
-  if (!items.length && !append) {
+  ui.ordersList.replaceChildren();
+  const list = page._ordersCache || [];
+  if (!list.length) {
     ui.ordersList.append(el("p", "empty", "暂无订单"));
     return;
   }
-  items.forEach(function (item) {
+  list.forEach(function (item) {
     const card = el("article", "order-card");
     const head = el("div", "order-card-head");
     const avatar = el("img", "order-doctor-avatar");
@@ -2683,15 +2690,16 @@ function renderOrders(items, append) {
     });
     const titleWrap = el("div", "order-title-wrap");
     const titleLine = el("p", "title");
+    if (item.mine) titleLine.append(el("span", "tag mine", "我的"));
     titleLine.append(document.createTextNode(item.doctorname || "医生"));
     if (item.workrank) titleLine.append(el("span", "rank", item.workrank));
     titleWrap.append(titleLine);
     if (item.patientName || item.orderid) {
-      titleWrap.append(el(
-        "p",
-        "sub",
+      const sub = el("p", "sub");
+      sub.append(document.createTextNode(
         [item.patientName || "", item.orderid ? "预约号：" + item.orderid : ""].filter(Boolean).join(" · ")
       ));
+      titleWrap.append(sub);
     }
     head.append(avatar, titleWrap);
     const state = orderStateText(item);
@@ -2862,7 +2870,7 @@ async function deleteAllOrder(item) {
 
 function renderUnpaidOrders(data) {
   page._allOrdersCache = data;
-  const items = (data && data.items) || [];
+  const items = sortMineOrders((data && data.items) || []);
   const errors = (data && data.errors) || [];
   const tab = (data && data.tab) || page.allOrdersTab || "upcoming";
   const tabLabel = tab === "upcoming" ? "未就诊" : "历史";
@@ -2903,19 +2911,20 @@ function renderUnpaidOrders(data) {
     });
     const titleWrap = el("div", "order-title-wrap");
     const titleLine = el("p", "title");
+    if (item.mine) titleLine.append(el("span", "tag mine", "我的"));
     titleLine.append(document.createTextNode(item.doctorname || "医生"));
     if (item.workrank) titleLine.append(el("span", "rank", item.workrank));
     titleWrap.append(titleLine);
     const accountLabel = item.accountPhone || item.accountId || "";
-    titleWrap.append(el(
-      "p",
-      "sub",
+    const sub = el("p", "sub");
+    sub.append(document.createTextNode(
       [
         accountLabel ? "所属账号：" + accountLabel : "",
         item.patientName || "",
         item.orderid ? "预约号：" + item.orderid : ""
       ].filter(Boolean).join(" · ")
     ));
+    titleWrap.append(sub);
     head.append(avatar, titleWrap);
     const state = orderStateText(item);
     if (state) {

@@ -531,6 +531,9 @@ function publicOrderItem(item) {
     regid: item.regid != null && item.regid !== "" ? String(item.regid) : "",
     admitaddress: item.admitaddress || item.noplace || "",
     patientName: item.username || item.commonpeoplename || item.patientname || item.name || "",
+    patientId: item.commonid != null && item.commonid !== ""
+      ? String(item.commonid)
+      : (item.commonpeopleid != null && item.commonpeopleid !== "" ? String(item.commonpeopleid) : ""),
     paystatus: paystatus,
     paystate: paystate,
     payStateText: payStateText,
@@ -546,6 +549,37 @@ function publicOrderItem(item) {
 
 function orderIdentity(item) {
   return String((item && (item.orderid || item.orderno || item.id)) || "");
+}
+
+function orderPatientMine(account, item) {
+  const people = (account && account.patients) || [];
+  const patientId = String((item && item.patientId) || "").trim();
+  if (patientId) {
+    const found = people.find(function (person) {
+      return String(person.userid) === patientId;
+    });
+    if (found) return Boolean(found.mine);
+  }
+  const name = String((item && item.patientName) || "").trim();
+  if (!name) return false;
+  const named = people.filter(function (person) {
+    return String(person.username || "").trim() === name;
+  });
+  return named.length === 1 && Boolean(named[0].mine);
+}
+
+function markAccountOrders(account, items) {
+  return (items || []).map(function (item) {
+    return Object.assign({}, item, {
+      mine: orderPatientMine(account, item)
+    });
+  });
+}
+
+function sortMineOrders(items) {
+  return (items || []).slice().sort(function (a, b) {
+    return Number(Boolean(b && b.mine)) - Number(Boolean(a && a.mine));
+  });
 }
 
 function isHistoryOrderItem(item) {
@@ -634,6 +668,8 @@ async function listAllUnpaidOrders(options) {
     }
   }));
   items.sort(function (a, b) {
+    const mineCmp = Number(Boolean(b && b.mine)) - Number(Boolean(a && a.mine));
+    if (mineCmp !== 0) return mineCmp;
     const dateCmp = String(b.visitdate || "").localeCompare(String(a.visitdate || ""));
     if (dateCmp !== 0) return dateCmp;
     return String(b.orderno || b.orderid || "").localeCompare(String(a.orderno || a.orderid || ""));
@@ -662,7 +698,7 @@ async function listAccountOrders(accountId, options) {
         hosponline: 0,
         state: 0
       }, null, { ticket: account.ticket });
-      const items = asOrderList(record).map(publicOrderItem).filter(Boolean);
+      const items = sortMineOrders(markAccountOrders(account, asOrderList(record).map(publicOrderItem).filter(Boolean)));
       const pager = orderPagerMeta(record);
       const hasMore = pager.totalPageCount > 0
         ? pageNo < pager.totalPageCount
@@ -729,7 +765,7 @@ async function listAccountOrders(accountId, options) {
     const rawItems = Array.from(merged.values()).sort(function (a, b) {
       return String(b.visitdate || "").localeCompare(String(a.visitdate || ""));
     });
-    const items = rawItems.map(publicOrderItem).filter(Boolean);
+    const items = sortMineOrders(markAccountOrders(account, rawItems.map(publicOrderItem).filter(Boolean)));
     const pager = orderPagerMeta(historyRecord);
     const hasMore = pager.totalPageCount > 0
       ? pageNo < pager.totalPageCount
