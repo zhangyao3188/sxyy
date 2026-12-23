@@ -162,6 +162,24 @@ function publicAccount(account) {
   };
 }
 
+function patientMineMap(people) {
+  const map = {};
+  (people || []).forEach(function (person) {
+    if (!person || person.userid == null || person.userid === "") return;
+    map[String(person.userid)] = Boolean(person.mine);
+  });
+  return map;
+}
+
+function applyPatientMine(people, previous) {
+  const mineMap = patientMineMap(previous);
+  return (people || []).map(function (person) {
+    return Object.assign({}, person, {
+      mine: Boolean(mineMap[String(person.userid)])
+    });
+  });
+}
+
 function maskPhone(value) {
   const text = String(value || "").replace(/\D/g, "");
   if (text.length < 7) return text ? "****" : "";
@@ -193,7 +211,8 @@ function publicPatient(person) {
     birthdate: person.birthdate || "",
     address: person.address || "",
     hasRelation: Boolean(person.hasRelation),
-    canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null
+    canDeleteCount: person.canDeleteCount != null ? Number(person.canDeleteCount) : null,
+    mine: Boolean(person.mine)
   };
 }
 
@@ -830,7 +849,7 @@ function storePeople(id, people) {
     error.status = 404;
     throw error;
   }
-  found.patients = people;
+  found.patients = applyPatientMine(people, found.patients);
   found.scanExpired = false;
   found.scanMessage = "";
   found.updatedAt = new Date().toISOString();
@@ -904,7 +923,37 @@ async function refreshPatients(id) {
     error.status = 404;
     throw error;
   }
-  found.patients = people;
+  found.patients = applyPatientMine(people, found.patients);
+  found.updatedAt = new Date().toISOString();
+  saveAccounts(data);
+  return publicAccount(found);
+}
+
+function setPatientMine(accountId, patientUserId, mine) {
+  const userid = String(patientUserId || "").trim();
+  if (!userid) {
+    const error = new Error("缺少就诊人");
+    error.status = 400;
+    throw error;
+  }
+  const data = accountStore();
+  const found = data.accounts.find(function (item) {
+    return String(item.id) === String(accountId);
+  });
+  if (!found) {
+    const error = new Error("下单账号不存在");
+    error.status = 404;
+    throw error;
+  }
+  const person = (found.patients || []).find(function (item) {
+    return String(item.userid) === userid;
+  });
+  if (!person) {
+    const error = new Error("就诊人不存在或已删除");
+    error.status = 404;
+    throw error;
+  }
+  person.mine = Boolean(mine);
   found.updatedAt = new Date().toISOString();
   saveAccounts(data);
   return publicAccount(found);
@@ -2706,7 +2755,13 @@ async function addPatient(accountId, input) {
     const record = await callApi("patient", "app/commonpeople/insert", body, null, { ticket: account.ticket });
     const payload = payloadOf(record);
     const people = await loadPeople(account);
-    const accountPublic = storePeople(account.id, people);
+    let accountPublic = storePeople(account.id, people);
+    if (raw.mine) {
+      const added = (accountPublic.patients || []).find(function (person) {
+        return String(person.idcard || "").trim().toUpperCase() === idcard;
+      });
+      if (added && added.userid) accountPublic = setPatientMine(account.id, added.userid, true);
+    }
     let message = "添加成功";
     if (typeof payload === "string" && payload) message = payload;
     else if (payload && (payload.msg || payload.message)) message = payload.msg || payload.message;
@@ -2799,6 +2854,7 @@ module.exports = {
   setActive: setActive,
   removeAccount: removeAccount,
   refreshPatients: refreshPatients,
+  setPatientMine: setPatientMine,
   checkOnline: checkOnline,
   checkAllOnline: checkAllOnline,
   fetchAvatar: fetchAvatar,

@@ -315,7 +315,8 @@ function publicChannel(channel) {
     skipped: channel.skipped,
     watch: channel.watch,
     hit: channel.hit,
-    orders: (channel.orders || []).map(order.publicOrder)
+    orders: (channel.orders || []).map(order.publicOrder),
+    firstRelease: Boolean(channel.firstRelease)
   };
 }
 
@@ -333,7 +334,8 @@ function channelRecord(channel) {
     skipped: channel.skipped,
     watch: channel.watch,
     hit: channel.hit,
-    orders: channel.orders || []
+    orders: channel.orders || [],
+    firstRelease: Boolean(channel.firstRelease)
   };
 }
 
@@ -954,7 +956,7 @@ function consolidateChannels() {
   });
 }
 
-function startChannel(doctor, selected, intervalMs, targets) {
+function startChannel(doctor, selected, intervalMs, targets, firstRelease) {
   const key = doctorKey({ doctor: doctor });
   // 已成功（hit）的通道不参与复用，避免新预约被并入旧成功通道导致监控列表不可见
   const same = Array.from(state.channels.values()).filter(function (item) {
@@ -986,6 +988,7 @@ function startChannel(doctor, selected, intervalMs, targets) {
       watch: [],
       hit: null,
       orders: targets || [],
+      firstRelease: Boolean(firstRelease),
       orderAnnounced: "",
       timer: null,
       abort: null
@@ -1003,6 +1006,7 @@ function startChannel(doctor, selected, intervalMs, targets) {
     channel.doctor = doctor;
     channel.slots = merged;
     channel.intervalMs = intervalMs;
+    channel.firstRelease = Boolean(firstRelease);
     if (targets && targets.length) channel.orders = order.mergeTargets([channel.orders, targets]);
     const pendingOrder = (channel.orders || []).some(function (item) {
       return !item.locked;
@@ -1510,7 +1514,7 @@ const server = http.createServer(async function (req, res) {
       if (!doctor.unique_code) return sendJson(res, 400, { message: "医生资料不完整" });
       if (!selected.length) return sendJson(res, 400, { message: "请选择日期时段" });
       const targets = body.orders ? order.normalizeTargets(body.orders) : [];
-      const channel = startChannel(doctor, selected, intervalMs, targets);
+      const channel = startChannel(doctor, selected, intervalMs, targets, Boolean(body.firstRelease));
       return sendJson(res, 200, {
         channel: publicChannel(channel),
         monitorPaused: Boolean(state.monitorPaused)
@@ -1676,6 +1680,21 @@ const server = http.createServer(async function (req, res) {
         return sendJson(res, 200, data);
       } catch (error) {
         if (error && error.scanExpired) broadcast("accounts", order.listAccounts());
+        throw error;
+      }
+    }
+
+    if (req.method === "POST" && url.pathname === "/api/accounts/patients/tag") {
+      const body = await readBody(req);
+      try {
+        const account = order.setPatientMine(
+          body.id || body.accountId,
+          body.userid || body.patientId || body.patientUserId,
+          body.mine
+        );
+        broadcast("accounts", order.listAccounts());
+        return sendJson(res, 200, Object.assign({ account: account }, order.listAccounts()));
+      } catch (error) {
         throw error;
       }
     }
@@ -1850,6 +1869,7 @@ function restoreChannels() {
       watch: Array.isArray(item.watch) ? item.watch : [],
       hit: item.hit || null,
       orders: Array.isArray(item.orders) ? item.orders : [],
+      firstRelease: Boolean(item.firstRelease),
       orderAnnounced: "",
       timer: null,
       abort: null

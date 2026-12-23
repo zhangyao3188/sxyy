@@ -83,6 +83,8 @@ const ui = {
   patientAddressGen: document.querySelector("#patient-address-gen"),
   patientSubmit: document.querySelector("#patient-submit"),
   patientMessage: document.querySelector("#patient-message"),
+  patientMine: document.querySelector("#patient-mine"),
+  firstRelease: document.querySelector("#first-release"),
   orderBox: document.querySelector("#order-box"),
   alarmToggle: document.querySelector("#alarm-toggle"),
   alarmLabel: document.querySelector("#alarm-label"),
@@ -182,6 +184,27 @@ function el(tag, className, text) {
   if (className) node.className = className;
   if (text != null) node.textContent = text;
   return node;
+}
+
+function paintUiCheck(options) {
+  const opts = options || {};
+  const wrap = el("label", "ui-check" + (opts.className ? " " + opts.className : ""));
+  const input = document.createElement("input");
+  input.type = "checkbox";
+  input.className = "ui-check-input";
+  input.checked = Boolean(opts.checked);
+  if (opts.id) input.id = opts.id;
+  const box = el("span", "ui-check-box");
+  box.setAttribute("aria-hidden", "true");
+  wrap.append(input, box);
+  if (opts.label) wrap.append(el("span", "", opts.label));
+  if (typeof opts.onChange === "function") {
+    input.addEventListener("change", function () {
+      opts.onChange(input.checked, input, wrap);
+    });
+  }
+  wrap.checkInput = input;
+  return wrap;
 }
 
 function copyText(text) {
@@ -810,6 +833,9 @@ function paintDoctorName(header, channel) {
   name.replaceChildren(document.createTextNode(channel.doctor.doctorname || ""));
   if (channel.orders && channel.orders.length) {
     name.append(el("span", "watch-count", watchingCount(channel) + "位就诊人"));
+  }
+  if (channel.firstRelease) {
+    name.append(el("span", "first-release-tag", "首次放号"));
   }
 }
 
@@ -1616,7 +1642,8 @@ function allAccountPatients() {
         phone: phone,
         userid: person.userid,
         username: person.username || "就诊人",
-        userelation: person.userelation || ""
+        userelation: person.userelation || "",
+        mine: Boolean(person.mine)
       });
     });
   });
@@ -1699,7 +1726,7 @@ function renderOrderBox() {
     matched.forEach(function (item) {
       const row = el("button", "patient-suggest-item" + (page.pickedPatients.has(item.key) ? " checked" : ""));
       row.type = "button";
-      row.append(el("span", "who", item.username));
+      row.append(el("span", "who", item.username + (item.mine ? " · 我的" : "")));
       row.append(el("span", "meta", item.phone + (item.userelation ? " · " + item.userelation : "")));
       row.addEventListener("mousedown", function (event) {
         event.preventDefault();
@@ -1792,6 +1819,7 @@ function renderOrderBox() {
     const whoLine = el("div", "who-line");
     whoLine.append(el("span", "who", item.username));
     if (item.userelation) whoLine.append(el("span", "tag", item.userelation));
+    if (item.mine) whoLine.append(el("span", "tag mine", "我的"));
     const metaLine = el("div", "meta-line");
     metaLine.append(el("span", "phone", item.phone || ""));
     main.append(whoLine, metaLine);
@@ -1822,6 +1850,32 @@ function patientDeleteIcon() {
   path.setAttribute("stroke-linecap", "round");
   svg.append(path);
   return svg;
+}
+
+async function setPatientMineFlag(person, account, mine, control) {
+  if (!account || !person || !person.userid || page.patientBusy) return;
+  page.patientBusy = true;
+  if (control) control.classList.add("is-busy");
+  try {
+    const result = await api("/api/accounts/patients/tag", {
+      id: account.id,
+      userid: person.userid,
+      mine: Boolean(mine)
+    });
+    page.accounts = result.accounts || page.accounts;
+    if (result.activeId) page.activeAccountId = result.activeId;
+    const current = activeAccount();
+    page.patients = current ? (current.patients || []) : [];
+    renderAccountSwitch();
+    renderAccountPatientsDialog();
+    renderOrderBox();
+  } catch (error) {
+    alert(error.message || "标记失败");
+    renderAccountPatientsDialog();
+  } finally {
+    page.patientBusy = false;
+    if (control) control.classList.remove("is-busy");
+  }
 }
 
 async function removeAccountPatient(person, accountOverride) {
@@ -1882,11 +1936,13 @@ function renderAccountPatientsDialog() {
   ui.patientsList.replaceChildren();
   people.forEach(function (person) {
     const row = el("div", "account-patient-row");
+    const top = el("div", "account-patient-top");
     const main = el("div", "account-patient-main");
     const head = el("div", "who-line");
     head.append(el("span", "who", person.username || "就诊人"));
     if (person.userelation) head.append(el("span", "tag", person.userelation));
     if (person.hasRelation) head.append(el("span", "tag soft", "电子卡"));
+    if (person.mine) head.append(el("span", "tag mine", "我的"));
     main.append(head);
     const idText = person.idcardMasked || person.idcard || "";
     if (idText) main.append(el("span", "meta", "身份证：" + idText));
@@ -1899,12 +1955,24 @@ function renderAccountPatientsDialog() {
       main.append(el("span", "meta", "本月还可删：" + person.canDeleteCount + " 次"));
     }
     if (person.userid) main.append(el("span", "meta dim", "ID：" + String(person.userid).slice(0, 8) + "…"));
+    const actions = el("div", "account-patient-actions");
     const del = el("button", "order-drop", "删除");
     del.type = "button";
     del.addEventListener("click", function () {
       removeAccountPatient(person, account);
     });
-    row.append(main, del);
+    actions.append(del);
+    top.append(main, actions);
+    const foot = el("div", "account-patient-foot");
+    const mineCheck = paintUiCheck({
+      checked: Boolean(person.mine),
+      label: "我的",
+      onChange: function (checked, input, wrap) {
+        setPatientMineFlag(person, account, checked, wrap);
+      }
+    });
+    foot.append(mineCheck);
+    row.append(top, foot);
     ui.patientsList.append(row);
   });
 }
@@ -3141,6 +3209,7 @@ async function openPatientDialog() {
   if (ui.patientForm) ui.patientForm.reset();
   if (ui.patientSmart) ui.patientSmart.value = "";
   if (ui.patientRelation) ui.patientRelation.value = "其他";
+  if (ui.patientMine) ui.patientMine.checked = false;
   if (ui.patientPhone) ui.patientPhone.value = fullPhone(account) || "";
   resetAreaSelect(ui.patientProvince, "省", false);
   resetAreaSelect(ui.patientCity, "市", true);
@@ -3237,7 +3306,8 @@ async function submitPatient(event) {
       provinceid: province.areaid,
       cityid: city.areaid,
       countryid: country.areaid,
-      townid: town.areaid
+      townid: town.areaid,
+      mine: Boolean(ui.patientMine && ui.patientMine.checked)
     });
     page.accounts = result.accounts || page.accounts;
     if (result.activeId) page.activeAccountId = result.activeId;
@@ -3425,7 +3495,8 @@ ui.start.addEventListener("click", async function () {
     const payload = {
       doctor: page.doctor,
       slots: selected,
-      intervalSeconds: Number(ui.interval.value) || 1
+      intervalSeconds: Number(ui.interval.value) || 1,
+      firstRelease: Boolean(ui.firstRelease && ui.firstRelease.checked)
     };
     const picked = selectedPatientRows();
     if (picked.length) {
@@ -3464,6 +3535,7 @@ ui.start.addEventListener("click", async function () {
     }
     page.selected = new Set();
     page.pickedPatients = new Set();
+    if (ui.firstRelease) ui.firstRelease.checked = false;
     renderSchedule();
     showToast("已提交监控：" + selected.length + " 个号源", "success");
     if (mobileQuery.matches) setStep(3);

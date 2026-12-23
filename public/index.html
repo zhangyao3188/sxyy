@@ -98,9 +98,10 @@
       <p class="dialog-subject">巨量IP（白名单无账密）。关闭后下单直连；开启后可搭配顶部「放号加速」预热代理池。失败自动回退直连。</p>
       <div id="proxy-summary" class="proxy-summary hidden"></div>
       <form id="proxy-form" class="login-form" autocomplete="off">
-        <label class="proxy-enable-row" for="proxy-enabled">
+        <label class="proxy-enable-row ui-check" for="proxy-enabled">
           <span>启用代理</span>
-          <input id="proxy-enabled" name="enabled" type="checkbox">
+          <input id="proxy-enabled" class="ui-check-input" name="enabled" type="checkbox">
+          <span class="ui-check-box" aria-hidden="true"></span>
         </label>
         <label for="proxy-trade-no">业务编号</label>
         <input id="proxy-trade-no" name="tradeNo" type="text" placeholder="trade_no">
@@ -218,6 +219,11 @@
         <button id="patient-smart-btn" class="text-btn" type="button">识别回填</button>
         <label for="patient-name">姓名</label>
         <input id="patient-name" name="username" maxlength="30" placeholder="请输入姓名" required>
+        <label class="patient-mine-row ui-check" for="patient-mine">
+          <input id="patient-mine" class="ui-check-input" name="mine" type="checkbox">
+          <span class="ui-check-box" aria-hidden="true"></span>
+          <span>标记为【我的】（自己这边的就诊人）</span>
+        </label>
         <label for="patient-relation">关系</label>
         <select id="patient-relation" name="userelation">
           <option value="本人">本人</option>
@@ -284,6 +290,11 @@
       </div>
       <div id="order-box" class="order-box hidden"></div>
       <div class="schedule-actions">
+        <label class="first-release-row ui-check" for="first-release">
+          <input id="first-release" class="ui-check-input" type="checkbox">
+          <span class="ui-check-box" aria-hidden="true"></span>
+          <span>首次放号</span>
+        </label>
         <button id="start-monitor" type="button" disabled>开始监控</button>
       </div>
     </section>
